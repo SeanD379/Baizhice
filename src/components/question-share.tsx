@@ -7,9 +7,12 @@ import { Button } from './ui/button';
 import { Modal } from './ui/modal';
 import { Markdown } from './markdown';
 
-function ShareContent({question,includeAnswer}:{question:OriginalQuestion;includeAnswer:boolean}) {
+type ShareQuestion=Pick<OriginalQuestion,'id'|'kind'|'number'|'origin'|'context'|'prompt'|'media'|'options'|'answer'|'answerSource'|'explanation'|'criteria'|'warnings'> & { sourceLabel?:string };
+const shareSource=(question:ShareQuestion)=>question.sourceLabel??(question.origin==='variant'?'AI 自编变式':'原题');
+
+function ShareContent({question,includeAnswer}:{question:ShareQuestion;includeAnswer:boolean}) {
   return <div className="question-share-card">
-    <header><span>学习资料 · {question.origin==='variant'?'AI 自编变式':'原题'}</span><small>{originalKindNames[question.kind]} · 第 {question.number} 题</small></header>
+    <header><span>学习资料 · {shareSource(question)}</span><small>{originalKindNames[question.kind]} · 第 {question.number} 题</small></header>
     {question.context&&<div className="original-context"><Markdown text={question.context}/></div>}
     <Markdown text={question.prompt}/>
     {question.media?.map((media,i)=><figure key={i}><img src={withBasePath(media.url)} alt={media.label}/><figcaption>{media.label}</figcaption></figure>)}
@@ -18,12 +21,12 @@ function ShareContent({question,includeAnswer}:{question:OriginalQuestion;includ
   </div>;
 }
 
-export function QuestionShare({question,open,onOpenChange,hideAnswers}:{question:OriginalQuestion;open:boolean;onOpenChange:(open:boolean)=>void;hideAnswers:boolean}) {
+export function QuestionShare({question,open,onOpenChange,hideAnswers}:{question:ShareQuestion;open:boolean;onOpenChange:(open:boolean)=>void;hideAnswers:boolean}) {
   const [includeAnswer,setIncludeAnswer]=useState(false),[error,setError]=useState(''),[status,setStatus]=useState(''),[working,setWorking]=useState(false),[fallback,setFallback]=useState(false);
   const card=useRef<HTMLDivElement>(null);
   useEffect(()=>{setIncludeAnswer(false);setError('');setStatus('');setFallback(false);},[open,question.id]);
   const withAnswer=includeAnswer&&!hideAnswers;
-  const text=[`学习资料 · ${originalKindNames[question.kind]} · 第 ${question.number} 题`,question.origin==='variant'?'AI 自编变式':'原题',question.context,question.prompt,...question.options.map(option=>`${option.label}. ${option.text}`),...(question.media??[]).map(media=>`[配图：${media.label}]`),...(withAnswer?[`参考答案${question.answerSource==='ai'?'（AI 参考）':''}：${question.answer||'待核对'}`,question.explanation?`解析：${question.explanation}`:'',...question.criteria.map(item=>`评分要点：${item}`),...question.warnings]:[])].filter(Boolean).join('\n\n');
+  const text=[`学习资料 · ${originalKindNames[question.kind]} · 第 ${question.number} 题`,shareSource(question),question.context,question.prompt,...question.options.map(option=>`${option.label}. ${option.text}`),...(question.media??[]).map(media=>`[配图：${media.label}]`),...(withAnswer?[`参考答案${question.answerSource==='ai'?'（AI 参考）':''}：${question.answer||'待核对'}`,question.explanation?`解析：${question.explanation}`:'',...question.criteria.map(item=>`评分要点：${item}`),...question.warnings]:[])].filter(Boolean).join('\n\n');
   async function copy(){
     setError('');setStatus('');
     try{await navigator.clipboard.writeText(text);setFallback(false);setStatus('题目文字已复制');}
@@ -43,7 +46,7 @@ export function QuestionShare({question,open,onOpenChange,hideAnswers}:{question
     }catch{setError('图片生成失败，请重试；也可以复制题目文字。');}finally{setWorking(false);}
   }
   return <Modal open={open} onOpenChange={value=>{if(!working)onOpenChange(value);}} title="分享本题" description="复制题目文字，或保存包含公式和配图的题目图片。" error={error} wide>
-    <label className="practice-setting-check"><span>附带答案与解析{hideAnswers&&<small>模拟考试交卷后可用</small>}</span><input type="checkbox" aria-label="附带答案与解析" checked={withAnswer} disabled={hideAnswers||working} onChange={event=>setIncludeAnswer(event.target.checked)}/></label>
+    <label className="practice-setting-check"><span>附带答案与解析{hideAnswers&&<small>参考答案可查看后启用</small>}</span><input type="checkbox" aria-label="附带答案与解析" checked={withAnswer} disabled={hideAnswers||working} onChange={event=>setIncludeAnswer(event.target.checked)}/></label>
     <div className="question-share-preview" aria-label="分享预览"><ShareContent question={question} includeAnswer={withAnswer}/></div>
     <div ref={card} className="question-share-export" aria-hidden="true"><ShareContent question={question} includeAnswer={withAnswer}/></div>
     {fallback&&<textarea className="question-share-text" aria-label="可手动复制的题目文字" readOnly value={text} onFocus={event=>event.target.select()}/>}

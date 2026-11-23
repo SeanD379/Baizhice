@@ -9,7 +9,7 @@ import Workbench from './workbench';
 const notebookFlush = vi.hoisted(() => vi.fn(async () => true));
 const notebookUnavailable = vi.hoisted(() => ({ value: false }));
 vi.mock('./use-notebook', () => ({ useNotebookStore: () => ({ data: notebookUnavailable.value ? null : { courseId: 'probability', revision: 1, updatedAt: '2026-09-29', document: { chapters: [], pages: [], inbox: [], trash: [] } }, status: '已保存', error: '', conflict: null, setEditingActive: vi.fn(), update: vi.fn(), flush: notebookFlush, reload: async () => {}, getCurrent: () => ({ revision: 1 }) }) }));
-vi.mock('./original-practice-center', () => ({ OriginalPracticeCenter: ({context,initialQuestion,initialMaterialId,initialScope,selectionOnlyOnEntry,onStart}:{context:string;initialQuestion?:number|string;initialMaterialId?:string;initialScope?:string;selectionOnlyOnEntry?:boolean;onStart?:(scope:string)=>void}) => <div data-original-context={context} data-original-selection-only={!!selectionOnlyOnEntry} data-original-material={initialMaterialId} data-original-scope={initialScope}>直接练原题 {initialQuestion}{selectionOnlyOnEntry && <button type="button" onClick={() => onStart?.('started-scope')}>开始选中的原题练习</button>}</div> }));
+vi.mock('./original-practice-center', () => ({ OriginalRound:({compact,onSource}:{compact?:boolean;onSource?:unknown})=><div data-daily-answer-board={!!compact} data-daily-source-action={!!onSource}/>, OriginalPracticeCenter: ({context,initialQuestion,initialMaterialId,initialScope,selectionOnlyOnEntry,onStart}:{context:string;initialQuestion?:number|string;initialMaterialId?:string;initialScope?:string;selectionOnlyOnEntry?:boolean;onStart?:(scope:string)=>void}) => <div data-original-context={context} data-original-selection-only={!!selectionOnlyOnEntry} data-original-material={initialMaterialId} data-original-scope={initialScope}>直接练原题 {initialQuestion}{selectionOnlyOnEntry && <button type="button" onClick={() => onStart?.('started-scope')}>开始选中的原题练习</button>}</div> }));
 
 let root: Root;
 let container: HTMLDivElement;
@@ -24,6 +24,60 @@ let currentWorkspace = workspace;
 const response = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 
 const hubResponse = (url: string) => response({courseId:'probability',courseName:'概率论与数理统计',section:new URLSearchParams(url.split('?')[1]).get('section'),day:'2026-10-02',configured:false,materials:[],knowledge:[],catalog:[],records:[],daily:null,dailyCount:0,recommendation:null});
+
+it.each(['knowledge', 'mistakes'])('merges same-source %s collections and opens their selected questions in practice', async destination => {
+  const summary = (id: string, name: string, ordinal: number, sourceMaterialId = 'paper-1') => ({ id, name, ordinal, sourceMaterialId, destination, count: 1, createdAt: '2026-11-21' });
+  const question: OriginalQuestion = { id: 'q3', materialId: 'paper-1', number: '3', section: '', kind: 'single', prompt: 'Choose the best answer.', context: 'Read this first.', options: [{ label: 'A', text: 'She has' }], sources: [], topics: [], answer: 'A', answerSource: 'original', explanation: 'Present perfect explanation.', criteria: [], warnings: [], origin: 'original' };
+  const collections = [summary('c1', '时态练习.docx', 1), summary('c2', '时态练习.docx（2）', 2), summary('other', '另一份练习.docx', 1, 'paper-2'), summary('other2', '另一份练习.docx（2）', 2, 'paper-2')];
+  const merged = { ...summary('c3', '时态练习.docx（3）', 3), count: 2, questions: [question, { ...question, id: 'q4', number: '4', prompt: 'Find the error.' }] };
+  const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+  const merge = vi.fn((body: { choices?: Record<string, string> }) => body.choices
+    ? response({ collection: merged })
+    : response({ conflicts: [{ questionId: 'q3', versions: [{ collectionId: 'c1', collectionName: collections[0].name, question }, { collectionId: 'c2', collectionName: collections[1].name, question: { ...question, answer: 'B' } }] }] }));
+  const start = vi.fn((_body: unknown) => response({ scope: 'collection-round' }));
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/practice-collections') return merge(JSON.parse(String(init?.body)));
+    if (url.startsWith('/api/practice-collections?')) {
+      const params = new URLSearchParams(url.split('?')[1]);
+      expect(params.get('destination')).toBe(destination);
+      return params.has('id') ? response({ collection: merged }) : response({ collections });
+    }
+    if (url === '/api/practice' && init?.method === 'POST') return start(JSON.parse(String(init.body)));
+    return originalFetch(url, init);
+  }));
+  const button = (label: string) => [...container.querySelectorAll('button')].find(element => element.textContent?.trim() === label)!;
+  window.history.replaceState(null, '', `/?course=probability&view=practice&section=${destination}`);
+  await act(async () => root.render(<Workbench/>));
+  await vi.waitFor(() => expect(button('合并题组')).toBeTruthy());
+  await act(async () => button('合并题组').click());
+  const checkbox = (name: string) => container.querySelector<HTMLInputElement>(`input[aria-label="选择 ${name}"]`)!;
+  await act(async () => checkbox(collections[0].name).click());
+  expect(checkbox(collections[2].name).disabled).toBe(true);
+  await act(async () => checkbox(collections[1].name).click());
+  await act(async () => button('合并所选题组').click());
+  expect(merge.mock.calls[0][0]).toMatchObject({ courseId: 'probability', destination, collectionIds: ['c1', 'c2'] });
+  expect(button('保存合并题组').disabled).toBe(true);
+  await act(async () => container.querySelector<HTMLInputElement>('input[type="radio"][value="c2"]')!.click());
+  await act(async () => button('保存合并题组').click());
+  expect(merge.mock.calls[1][0].choices).toEqual({ q3: 'c2' });
+  expect(container.textContent).toContain(collections[0].name);
+  expect(container.textContent).toContain(collections[1].name);
+  const mergedRow = [...container.querySelectorAll<HTMLButtonElement>('.hub-file-row')].find(element => element.textContent?.includes(merged.name));
+  await act(async () => mergedRow!.click());
+  await vi.waitFor(() => expect(container.textContent).toContain('Choose the best answer.'));
+  expect(container.textContent).toContain('She has');
+  expect(container.textContent).not.toContain('Present perfect explanation.');
+  await act(async () => container.querySelectorAll<HTMLInputElement>('.file-practice-card input')[1].click());
+  await act(async () => button('开始练习').click());
+  expect(start).toHaveBeenCalledWith(expect.objectContaining({ action: 'original-load', collectionId: 'c3', questionIds: ['q3'], mode: 'practice' }));
+  expect(new URLSearchParams(window.location.search).get('scope')).toBe('collection-round');
+  await act(async () => button('返回题组').click());
+  expect(new URLSearchParams(window.location.search).get('activity')).toBe('file');
+  expect(new URLSearchParams(window.location.search).get('collection')).toBe('c3');
+  await vi.waitFor(() => expect(button('模拟考试')).toBeTruthy());
+  await act(async () => button('模拟考试').click());
+  expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ collectionId: 'c3', questionIds: ['q3', 'q4'], mode: 'exam' }));
+});
 
 it('groups the mistake homepage by material, collapses extra files, and opens material detail instead of a topic search', async () => {
   const originalFetch = vi.mocked(fetch).getMockImplementation()!;
@@ -66,6 +120,7 @@ beforeEach(() => {
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url.startsWith('/api/practice-hub')) return hubResponse(url);
+    if (url.startsWith('/api/practice-collections?')) return response({collections: []});
     if (url.startsWith('/api/practice-state')) return response({states:[]});
     if (url.startsWith('/api/workspace')) return response(currentWorkspace);
     if (url.startsWith('/api/materials/')) return response(currentWorkspace.materials.find(material => url.endsWith(material.id)));
@@ -191,7 +246,7 @@ it('opens the matching archived original snapshot from homepage history', async 
   await act(async()=>container.querySelector<HTMLButtonElement>('.practice-back-button')!.click());
   await act(async()=>[...container.querySelectorAll<HTMLButtonElement>('button')].find(button=>button.textContent==='查看全部解析')!.click());
   await vi.waitFor(() => expect(container.querySelector('.hub-history-snapshot')?.textContent).toContain('归档轮次中的原题'));
-  expect(container.querySelector('.hub-history-snapshot')?.textContent).toContain('当时的作答：A');
+  expect(container.querySelector('.hub-history-snapshot .original-solution-response')?.textContent).toContain('当时的作答A');
   expect(container.querySelector('.hub-history-snapshot')?.textContent).toContain('归档参考答案');
   expect(container.querySelector('.hub-history-snapshot')?.textContent).not.toContain('另一个轮次的原题');
   const back=container.querySelector<HTMLButtonElement>('.practice-back-button')!;
@@ -288,6 +343,21 @@ it('continues a generated daily round through its original daily task instead of
   await act(async()=>[...container.querySelectorAll('button')].find(button=>button.textContent?.includes('接着练习'))!.click());
   expect(new URLSearchParams(window.location.search).get('activity')).toBe('daily');
   expect(new URLSearchParams(window.location.search).get('task')).toBe('daily-task');
+});
+
+it('opens a structured daily round with the shared answer board and source actions',async()=>{
+  const group={id:'daily-original',engine:'original',refs:[],title:'每日原题',context:'knowledge'};
+  const task={id:'daily-task',courseId:'probability',section:'knowledge',day:'2026-10-02',createdAt:'2026-10-02',groups:[group]};
+  const normal=global.fetch;
+  vi.stubGlobal('fetch',async(url:string,init?:RequestInit)=>{
+    if(!url.startsWith('/api/practice-daily'))return normal(url,init);
+    return response(init?.method==='POST'?{task,group,data:{scope:'scope',session:{roundId:'existing'}}}:task);
+  });
+  window.history.replaceState(null,'','/?course=probability&view=practice&section=knowledge&activity=daily&task=daily-task');
+  await act(async()=>root.render(<Workbench/>));
+  await vi.waitFor(()=>expect(container.textContent).toContain('每日原题'));
+  await act(async()=>[...container.querySelectorAll('button')].find(button=>button.textContent?.includes('开始这组'))!.click());
+  expect(container.querySelector('[data-daily-answer-board=true][data-daily-source-action=true]')).not.toBeNull();
 });
 
 it('opens a section while an untouched notebook is still loading', async () => {

@@ -6,6 +6,8 @@ import { NextResponse } from 'next/server';
 import { authDb, dataDir } from './db';
 import { privateCloudEnabled } from './auth';
 import { privateSession } from './private-access';
+import { chineseDemoCourseId } from './content';
+import { storeMaterial } from './material-import';
 import { workspaceContext, type LearningSession, type WorkspaceContext } from './workspace-context';
 
 const globalWorkspaces = globalThis as unknown as { learningWorkspaces?: Map<string, Promise<WorkspaceContext>> };
@@ -68,16 +70,41 @@ export function withWorkspace<Args extends unknown[]>(handler: (request: Request
   };
 }
 
-export async function seedGuestWorkspace(session: LearningSession) {
-  const context = await learningWorkspace(session);
-  await workspaceContext.run(context, async () => {
-    if (await context.db.material.count()) return;
-    await context.db.course.upsert({ where: { id: 'probability' }, create: { id: 'probability', name: '概率论 · 游客体验' }, update: {} });
-    const { storeMaterial } = await import('./material-import');
-    const { sampleBytes } = await import('./server');
-    const { sampleInfo } = await import('./content');
-    for (const key of ['conditional', 'independence', 'note'] as const) await storeMaterial(await sampleBytes(key), sampleInfo[key].name, 'probability');
+function ensureGuestTestCourse(client: Pick<PrismaClient, 'course'>) {
+  return client.course.upsert({
+    where: { id: chineseDemoCourseId },
+    create: { id: chineseDemoCourseId, name: '测试课程' },
+    update: { name: '测试课程' },
   });
+}
+
+const guestDemoName = '初中英语知识点选择题训练.docx';
+const guestDemoSeeds = new WeakMap<WorkspaceContext, Promise<void>>();
+
+export function ensureGuestDemo(context: WorkspaceContext): Promise<void> {
+  let pending = guestDemoSeeds.get(context);
+  if (!pending) {
+    pending = workspaceContext.run(context, async () => {
+      await ensureGuestTestCourse(context.db);
+      // Keep the seed record after a guest deletes the demo from their library.
+      const marker = path.join(context.dataDir, 'english-demo-seeded');
+      const seeded = await readFile(marker).then(() => true).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+        return false;
+      });
+      if (seeded) return;
+      const bytes = await readFile(path.join(process.cwd(), 'assets', 'samples', guestDemoName));
+      await storeMaterial(bytes, guestDemoName, chineseDemoCourseId, '游客演示资料');
+      await writeFile(marker, '');
+    });
+    guestDemoSeeds.set(context, pending);
+    pending.catch(() => guestDemoSeeds.delete(context));
+  }
+  return pending;
+}
+
+export async function seedGuestWorkspace(session: LearningSession) {
+  await ensureGuestDemo(await learningWorkspace(session));
 }
 
 export async function removeExpiredGuests() {

@@ -15,8 +15,8 @@ const onOpen = vi.fn((_location: PracticeLocation) => {});
 const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const button = (text: string) => [...document.querySelectorAll('button')].find(el => el.textContent === text)!;
 const click = async (text: string) => act(async () => button(text).click());
-async function render(question?: string) {
-  await act(async () => root.render(<PaperVariantPractice courseId="c" materials={[material]} location={{ section: 'papers', activity: 'variants', materialId: 'paper', question }} onOpen={onOpen} onUpload={()=>{}}/>));
+async function render(question?: string, single = false) {
+  await act(async () => root.render(<PaperVariantPractice courseId="c" materials={[material]} location={{ section: 'papers', activity: 'variants', materialId: 'paper', question, variant: single }} onOpen={onOpen} onUpload={()=>{}}/>));
 }
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -28,7 +28,7 @@ beforeEach(() => {
     if (!init?.method || init.method === 'GET') return response({ banks: [bank], configured });
     const body = JSON.parse(init.body as string); calls.push(body);
     if (body.action === failed) return response({ error: '这次请求失败，请重试' }, 500);
-    if (body.action === 'variants') { bank = { ...bank, revision: 2, questions: [...bank.questions, variant('fresh-1'), variant('fresh-2'), { ...variant('other'), id: 'another-base:variant:fresh' }] }; return response({ bank }); }
+    if (body.action === 'variants') { bank = { ...bank, revision: 2, questions: [...bank.questions, ...[variant('fresh-1'), variant('fresh-2')].slice(0, Number(body.count)), { ...variant('other'), id: 'another-base:variant:fresh' }] }; return response({ bank }); }
     if (body.action === 'prepare') { bank = { ...bank, stale: false }; return response({ banks: [bank], configured }); }
     return response({ scope: 'variant-scope' });
   }));
@@ -70,6 +70,18 @@ it('requires generation consent and starts precisely this response’s new varia
   await click('开始 2 道同类题');
   expect(calls.at(-1)).toMatchObject({ action: 'original-load', context: 'knowledge', questionIds: ['base:variant:fresh-1', 'base:variant:fresh-2'], mode: 'practice', newRound: true });
   expect(onOpen).toHaveBeenLastCalledWith({ section: 'papers', activity: 'practice', scope: 'variant-scope', variant: true });
+});
+
+it('limits the feedback shortcut to one question from the selected original', async () => {
+  await render('base', true);
+  expect(container.querySelectorAll('.hub-variant-results article')).toHaveLength(1);
+  await click('生成 1 道同类题');
+  expect(calls).toHaveLength(0);
+  await click('同意发送并生成');
+  expect(calls.at(-1)).toMatchObject({ action: 'variants', questionId: 'base', count: 1, confirmed: true });
+  expect(container.querySelectorAll('.hub-variant-results article')).toHaveLength(1);
+  await click('开始 1 道同类题');
+  expect(calls.at(-1)).toMatchObject({ action: 'original-load', questionIds: ['base:variant:fresh-1'], mode: 'practice', newRound: true });
 });
 
 it.each(['answer', 'stale', 'configuration', 'exam'] as const)('explains %s and disables generating without an AI request', async (reason) => {

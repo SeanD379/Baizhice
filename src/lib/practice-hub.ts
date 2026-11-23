@@ -18,14 +18,14 @@ export type HubRecord = { id: string; engine: QuestionRef['engine']; title: stri
 export type DailyGroup = { id: string; engine: QuestionRef['engine']; refs: QuestionRef[]; title: string; context: 'knowledge' | 'paper'; materialId?: string; versionId?: string; scope?: string; roundId?: string; finished?: boolean; sourceHash?: string };
 export type DailyTask = { id: string; courseId: string; section: PracticeArea; day: string; groups: DailyGroup[]; createdAt: string };
 export type PracticeHubSummary = { courseId: string; courseName: string; section: PracticeArea; day: string; configured: boolean; materials: HubMaterial[]; knowledge: HubKnowledge[]; catalog: StudyQuestion[]; records: HubRecord[]; daily: DailyTask | null; dailyCount: number; recommendation: string | null; withheldMaterials?: string[]; withheldVersions?: string[] };
-export type PracticeLocation = { section: PracticeArea | 'overview'; activity: PracticeActivity | null; materialId?: string; question?: string; legacy?: boolean; variant?: boolean; scope?: string; task?: string; versionId?: string; setId?: string; pageId?: string; fromFile?: boolean };
+export type PracticeLocation = { section: PracticeArea | 'overview'; activity: PracticeActivity | null; materialId?: string; collectionId?: string; question?: string; legacy?: boolean; variant?: boolean; scope?: string; task?: string; versionId?: string; setId?: string; pageId?: string; fromFile?: boolean };
 
 const activities: PracticeActivity[] = ['sources', 'file', 'organize', 'practice', 'ai', 'favorites', 'mistakes', 'history', 'daily', 'notes', 'analysis', 'variants', 'generated'];
 export function parsePracticeLocation(params: URLSearchParams): PracticeLocation {
   const raw = params.get('section'), section = params.get('view') === 'exam' ? 'papers' : raw === 'knowledge' || raw === 'mistakes' || raw === 'papers' ? raw : 'overview';
   const activity = params.get('activity');
   const location: PracticeLocation = { section, activity: activities.includes(activity as PracticeActivity) ? activity as PracticeActivity : params.has('paper') ? 'practice' : null };
-  for (const [key, value] of [['materialId', 'paper'], ['question', 'question'], ['scope', 'scope'], ['task', 'task'], ['versionId', 'version'], ['setId', 'set'], ['pageId', 'page']] as const) {
+  for (const [key, value] of [['materialId', 'paper'], ['collectionId', 'collection'], ['question', 'question'], ['scope', 'scope'], ['task', 'task'], ['versionId', 'version'], ['setId', 'set'], ['pageId', 'page']] as const) {
     const item = params.get(value); if (item) location[key] = item;
   }
   if (params.get('legacy') === '1') location.legacy = true;
@@ -37,7 +37,7 @@ export function practiceLocation(courseId: string, location: PracticeLocation): 
   const params = new URLSearchParams({ course: courseId, view: 'practice' });
   if (location.section !== 'overview') params.set('section', location.section);
   if (location.activity) params.set('activity', location.activity);
-  for (const [key, value] of [['materialId', 'paper'], ['question', 'question'], ['scope', 'scope'], ['task', 'task'], ['versionId', 'version'], ['setId', 'set'], ['pageId', 'page']] as const) if (location[key]) params.set(value, location[key]!);
+  for (const [key, value] of [['materialId', 'paper'], ['collectionId', 'collection'], ['question', 'question'], ['scope', 'scope'], ['task', 'task'], ['versionId', 'version'], ['setId', 'set'], ['pageId', 'page']] as const) if (location[key]) params.set(value, location[key]!);
   if (location.legacy) params.set('legacy', '1');
   if (location.variant) params.set('variant', '1');
   if (location.fromFile) params.set('from', 'file');

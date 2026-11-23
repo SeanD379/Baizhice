@@ -404,8 +404,18 @@
 .modal .btn-secondary:hover:not(:disabled){background:var(--theme-subtle);border-color:var(--theme-border)}
 .modal .btn-ghost{color:var(--theme-text)}
 .modal .btn-ghost:hover:not(:disabled){background:var(--ui-soft);color:var(--ui-text)}
-.modal .import-course-context{margin-top:20px;padding:12px 14px;border:1px solid var(--theme-border);border-radius:12px;background:var(--theme-subtle);color:var(--theme-text)}
-.modal .import-course-context small{color:var(--theme-muted)}
+.material-import-modes{display:flex;flex-wrap:wrap;gap:6px 18px;margin:10px 0 18px;border-bottom:1px solid var(--theme-border)}
+.material-import-modes button{display:inline-flex;align-items:center;gap:7px;padding:9px 2px;border-bottom:2px solid transparent;color:var(--theme-muted);font-size:13px}
+.material-import-modes button[aria-pressed=true]{border-bottom-color:var(--theme-action);color:var(--theme-text);font-weight:650}
+.modal button.material-import-dropzone{display:grid;justify-items:center;gap:8px;width:100%;min-height:210px;text-align:center;border-style:dashed}
+.modal button.material-import-dropzone:hover:not(:disabled){border-color:var(--theme-border-strong);background:var(--theme-hover)}
+.material-import-dropzone strong{font-size:15px;color:var(--theme-text)}
+.material-import-dropzone small{font-size:12px;color:var(--theme-muted)}
+.material-import-paste{padding:2px 0 8px}
+.material-import-paste textarea{min-height:134px}
+.material-import-paste .btn{margin-top:8px}
+.material-import-destination{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:12px;margin:20px 0 0;font-size:13px;font-weight:600}
+.material-import-destination select{width:100%;min-width:0;min-height:40px;padding:7px 10px;border:1px solid var(--theme-border);border-radius:8px;background:var(--theme-surface);color:var(--theme-text);font-weight:400}
 .modal-tabs{gap:24px;margin:22px 0;border-color:var(--theme-border)}
 .modal-tabs button{padding:11px 3px;color:var(--theme-muted);font-size:12px}
 .modal-tabs button:hover{color:var(--ui-text)}

@@ -5,6 +5,7 @@ import { ArrowRight, Bookmark, BookOpen, CalendarDays, Check, ChevronRight, Circ
 import gsap from 'gsap';
 import { useGSAP } from '@gsap/react';
 import { Button } from './ui/button';
+import { PracticeCollectionShelf } from './practice-collection';
 import { usePracticeStudy } from './practice-study-context';
 import { collectedPracticeFiles, mistakeFiles, studyStatus, type HubRecord, type PracticeArea, type PracticeActivity, type PracticeHubSummary, type PracticeLocation, type DailyTask, type StudyQuestion } from '@/lib/practice-hub';
 
@@ -96,10 +97,12 @@ export function PracticeHub({ courseId, section, onOpen }: { courseId: string; s
         <div className="hub-section-heading"><div><h2>{section === 'knowledge' ? '资料与知识点库' : section === 'mistakes' ? '我的错题集' : '试卷书架'}</h2><p>{section === 'knowledge' ? `${files.length} 份资料 · ${data.knowledge.length} 个知识点` : section === 'mistakes' ? `${wrong.length} 题待巩固 · ${reviewedCount} 题已标记巩固` : `${papers.length} 份原卷 · 原始出处与作答记录一起保留`}</p></div><Button variant="ghost" size="sm" onClick={() => open('organize')}>{section === 'knowledge' ? '编辑活页笔记' : section === 'mistakes' ? '整理错题' : '整理试卷'}<ArrowRight size={14}/></Button></div>
         {section === 'knowledge' && <>
           <div className="hub-source-strip"><FileInput size={19}/><div><strong>从已有资料开始</strong><span>选择、核对，再加入你的知识点库</span></div><button type="button" aria-label="选择资料并核对" onClick={() => open('sources')}><ArrowRight size={17}/></button></div>
-          {files.length ? <div className="hub-file-list">{files.map(file => <button className="hub-file-row" type="button" key={file.material.id} onClick={() => open('file', { materialId: file.material.id })}><FileText size={20}/><span><strong>{file.material.name}</strong><small>{file.knowledge.length} 个知识点 · {file.questions.length} 道题目{file.questions.some(question => question.needsAnswer) && ` · ${file.questions.filter(question => question.needsAnswer).length} 题待补答案与解析`}</small></span><ChevronRight size={17}/></button>)}</div> : <HubEmpty icon="knowledge" title="还没有已收录的资料" text="在我的资料中整理内容，审核并收录后，就会按文件名显示在这里。" action="准备学习资料" onClick={() => open('sources')}/>}
+          <PracticeCollectionShelf key={`${courseId}:knowledge`} courseId={courseId} destination="knowledge" onOpen={onOpen} empty={!files.length && <HubEmpty icon="knowledge" title="还没有可练习的资料" text="已经上传的资料，完成整理、核对和收录后即可在这里练习。" action="选择要整理的资料" onClick={() => open('sources')}/>}/>
+          {files.length > 0 && <div className="hub-file-list">{files.map(file => <button className="hub-file-row" type="button" key={file.material.id} onClick={() => open('file', { materialId: file.material.id })}><FileText size={20}/><span><strong>{file.material.name}</strong><small>{file.knowledge.length} 个知识点 · {file.questions.length} 道题目{file.questions.some(question => question.needsAnswer) && ` · ${file.questions.filter(question => question.needsAnswer).length} 题待补答案与解析`}</small></span><ChevronRight size={17}/></button>)}</div>}
         </>}
         {section === 'mistakes' && <>
-          {groups.length ? <div className="hub-file-list">{groups.slice(0, 3).map(mistakeRow)}{groups.length > 3 && <details className="hub-more-files"><summary>更多资料 · {groups.length - 3} 份<ChevronRight size={16}/></summary>{groups.slice(3).map(mistakeRow)}</details>}</div> : <HubEmpty icon="mistakes" title="让错题变成下一次的进步" text="练习中答错的题目会自动汇入这里。也可以导入已有错题资料，核对题目后加入错题集。" action="导入已有错题" onClick={() => open('sources')}/>}
+          <PracticeCollectionShelf key={`${courseId}:mistakes`} courseId={courseId} destination="mistakes" onOpen={onOpen} empty={!groups.length && <HubEmpty icon="mistakes" title="让错题变成下一次的进步" text="练习中答错的题目会自动汇入这里。也可以导入已有错题资料，核对题目后加入错题集。" action="导入已有错题" onClick={() => open('sources')}/>}/>
+          {groups.length > 0 && <div className="hub-file-list">{groups.slice(0, 3).map(mistakeRow)}{groups.length > 3 && <details className="hub-more-files"><summary>更多资料 · {groups.length - 3} 份<ChevronRight size={16}/></summary>{groups.slice(3).map(mistakeRow)}</details>}</div>}
           <div className="hub-main-footnote"><Check size={15}/><p>自动汇总原题、知识点练习与原卷题号，保留每次作答。</p></div>
         </>}
         {section === 'papers' && <>

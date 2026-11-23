@@ -5,6 +5,7 @@ import { db } from './db';
 import { publicVersion } from './server';
 import { appendDocument, bulletListStyles, contentOriginLabel, emptyDocument, notebookFromVersion, orderedListStyles, sourceBlocks, sourceDocument, type NotebookData, type NotebookDocument, type NotebookOrigin, type RichNode } from './notebook';
 import type { Section } from './types';
+import { maxNotebookGroupDepth, notebookGroupDepth } from './notebook-directory';
 
 const richNode: z.ZodType<RichNode> = z.lazy(() => z.object({
   type: z.enum(['doc', 'paragraph', 'text', 'heading', 'bulletList', 'orderedList', 'listItem', 'blockquote', 'codeBlock', 'hardBreak', 'horizontalRule', 'image', 'inlineMath', 'blockMath', 'sourceBlock', 'table', 'tableRow', 'tableCell', 'tableHeader']),
@@ -15,7 +16,8 @@ const richNode: z.ZodType<RichNode> = z.lazy(() => z.object({
 const page = z.object({ id: z.string().min(1).max(100), title: z.string().trim().min(1).max(120), chapterId: z.string().nullable(), doc: richNode });
 export const notebookSchema = z.object({
   paperType: z.enum(['blank', 'ruled', 'grid']).optional(),
-  chapters: z.array(z.object({ id: z.string().min(1).max(100), title: z.string().trim().min(1).max(80) })).max(300),
+  ungrouped: z.object({ title: z.string().trim().min(1).max(80).optional(), position: z.number().int().min(0).max(300).optional() }).optional(),
+  chapters: z.array(z.object({ id: z.string().min(1).max(100), title: z.string().trim().min(1).max(80), parentId: z.string().min(1).max(100).nullable().optional() })).max(300),
   pages: z.array(page).max(2000),
   inbox: z.array(z.object({ id: z.string().min(1).max(100), title: z.string().max(120), doc: richNode, createdAt: z.string() })).max(2000),
   trash: z.array(page.extend({ deletedAt: z.string() })).max(2000),
@@ -24,7 +26,8 @@ export function validateNotebook(input: unknown): NotebookDocument {
   const document = notebookSchema.parse(input);
   const ids = [...document.pages, ...document.trash, ...document.inbox].map(page => page.id);
   if (new Set(ids).size !== ids.length || new Set(document.chapters.map(chapter => chapter.id)).size !== document.chapters.length || new Set(document.inbox.map(note => note.id)).size !== document.inbox.length) throw new Error('笔记包含重复位置，请保留草稿并重试。');
-  const chapters = new Set(document.chapters.map(chapter => chapter.id));
+  const chapters = new Map(document.chapters.map(chapter => [chapter.id, chapter]));
+  if (document.chapters.some(chapter => notebookGroupDepth(chapters, chapter.id) > maxNotebookGroupDepth)) throw new Error('笔记分组最多三层，且上级分组必须有效。');
   if (document.pages.some(page => page.chapterId && !chapters.has(page.chapterId))) throw new Error('知识点所属章节不存在。');
   let count = 0;
   const check = (node: RichNode, depth = 0) => {

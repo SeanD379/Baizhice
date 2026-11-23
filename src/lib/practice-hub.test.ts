@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { beijingDay, mistakeFiles, parsePracticeLocation, practiceLocation, selectDailyQuestions, studyStatus, type StudyQuestion } from './practice-hub';
 
 describe('practice navigation', () => {
+  it('keeps a saved collection identity when a document or practice round is restored', () => {
+    const location = { section: 'mistakes', activity: 'practice', collectionId: 'collection-2', scope: 'round', fromFile: true } as const;
+    const url = practiceLocation('course-a', location);
+    expect(url).toContain('&collection=collection-2');
+    expect(parsePracticeLocation(new URLSearchParams(url.split('?')[1]))).toEqual(location);
+  });
   it('keeps section links on a homepage and restores old paper links as an activity', () => {
     expect(parsePracticeLocation(new URLSearchParams('view=practice&section=knowledge'))).toEqual({ section: 'knowledge', activity: null });
     expect(parsePracticeLocation(new URLSearchParams('view=exam&paper=paper-1&question=17'))).toEqual({ section: 'papers', activity: 'practice', materialId: 'paper-1', question: '17' });

@@ -30,6 +30,28 @@ it('explains what extracted text enables instead of only describing OCR mechanic
   expect(container.textContent).toContain('公式和图表请对照原文');
 });
 
+it('sends only after explicit confirmation and shows the recognition source', async () => {
+  const base={state:'complete',pageCount:1,durationMs:100,updatedAt:'now',pages:[{page:1,text:'已有本机文字',method:'local-ocr',state:'extracted',warnings:[]}]};
+  const upgraded={...base,pages:[{...base.pages[0],method:'oxr',text:'云端识别的文字'}]};
+  const fetcher=vi.fn(async(_url:string,init?:RequestInit)=>Response.json({result:init?.method==='POST'?upgraded:base,running:false,oxrAvailable:true}));
+  vi.stubGlobal('fetch',fetcher);
+  const complete=vi.fn(async()=>undefined);
+  await act(async()=>root.render(<ExtractedContent material={material} onComplete={complete} onViewPage={()=>undefined}/>));
+  const click=async(label:string)=>{const button=[...container.querySelectorAll('button')].find(button=>button.textContent?.trim()===label);expect(button).toBeTruthy();await act(async()=>button!.click());};
+  await click('OXR 高级识别');
+  expect(container.textContent).toContain('原文件发送给');
+  expect(container.textContent).toContain('用于模型改进');
+  expect(fetcher.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(0);
+  await click('取消');
+  expect(fetcher.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(0);
+  await click('OXR 高级识别');
+  await click('确认发送并识别');
+  expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body))).toEqual({provider:'oxr',confirmed:true});
+  expect(container.textContent).toContain('云端识别的文字');
+  expect(container.querySelector('a[href="https://github.com/SoMarkAI/OXR"]')?.textContent).toBe('Powered by SoMark OXR');
+  expect(complete).toHaveBeenCalledOnce();
+});
+
 it('keeps the whole paper in one reader with collapsed pages and answer navigation', async () => {
   const pages = Array.from({ length: 11 }, (_, index) => ({ page: index + 1, text: index === 0 ? '第一篇原文' : index === 4 ? '第二篇原文结尾\n6. 下列关于文章的说法' : index === 8 ? '【1~5】参考答案\n【6~9】参考答案' : `第 ${index + 1} 页内容`, method: 'pdf-text', state: 'extracted', warnings: [] }));
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ result: { state: 'complete', pageCount: 11, durationMs: 1000, updatedAt: '', pages }, running: false }), { status: 200, headers: { 'Content-Type': 'application/json' } })));

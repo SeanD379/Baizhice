@@ -1,22 +1,39 @@
 'use client';
 import { withBasePath } from '@/lib/base-path';
-import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import katex from 'katex';
 import { ArrowUpRight, CheckCheck, ChevronDown, FileText } from 'lucide-react';
 import { notebookListStyle, notebookOriginLabel, referenceOriginLabel, type NotebookOrigin, type RichNode } from '@/lib/notebook';
 import type { Reference } from '@/lib/types';
 import { referenceLocation } from '@/lib/document-labels';
 import { localImageBlob } from './notebook-local-assets';
+import { Modal } from './ui/modal';
+
+export function NotebookImagePreview({ src, alt, onClose, onCloseAutoFocus }: { src: string; alt: string; onClose: () => void; onCloseAutoFocus?: (event: Event) => void }) {
+  return <Modal open onOpenChange={open => { if (!open) onClose(); }} title="查看大图" description={alt || '笔记图片'} wide onCloseAutoFocus={onCloseAutoFocus}>
+    <div className="notebook-image-preview" onDoubleClick={event => event.stopPropagation()}><img src={src} alt={alt}/></div>
+  </Modal>;
+}
 
 function NotebookImage({ src, alt }: { src: string; alt: string }) {
   const [local, setLocal] = useState('');
+  const [preview, setPreview] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!src.startsWith('notebook-local:')) return;
     let cancelled = false, url = '';
     void localImageBlob(src).then(blob => { if (!cancelled && blob) { url = URL.createObjectURL(blob); setLocal(url); } }).catch(() => {});
     return () => { cancelled = true; if (url) URL.revokeObjectURL(url); };
   }, [src]);
-  return <img src={src.startsWith('notebook-local:') ? local || undefined : withBasePath(src)} alt={alt}/>;
+  const imageSrc = src.startsWith('notebook-local:') ? local : withBasePath(src);
+  return <>
+    <button ref={trigger} type="button" className="notebook-image-trigger" disabled={!imageSrc} aria-label={`查看大图 ${alt || '笔记图片'}`} onClick={() => setPreview(true)}
+      onDoubleClick={event => event.stopPropagation()}>
+      <img src={imageSrc || undefined} alt={alt}/>
+    </button>
+    {preview && imageSrc && <NotebookImagePreview src={imageSrc} alt={alt} onClose={() => setPreview(false)}
+      onCloseAutoFocus={event => { event.preventDefault(); trigger.current?.focus(); }}/>}
+  </>;
 }
 
 function inline(node: RichNode): ReactNode {
@@ -48,7 +65,13 @@ export function NotebookContent({ node, onReference, onConfirm }: { node: RichNo
   if (node.type === 'table') { const columns = (node.content?.[0]?.content ?? []).reduce((count, cell) => count + (Number(cell.attrs?.colspan) || 1), 0); return <div className="notebook-table-scroll"><table style={{ minWidth: columns * 100 }}><tbody>{content}</tbody></table></div>; }
   if (node.type === 'tableRow') return <tr>{content}</tr>;
   if (node.type === 'tableCell' || node.type === 'tableHeader') { const align = node.attrs?.align; const style: CSSProperties = { textAlign: align === 'left' || align === 'center' || align === 'right' ? align : undefined }; const attrs = { colSpan: Number(node.attrs?.colspan) || 1, rowSpan: Number(node.attrs?.rowspan) || 1, style }; return node.type === 'tableHeader' ? <th {...attrs}>{content}</th> : <td {...attrs}>{content}</td>; }
-  if (node.type === 'heading') { const level = Number(node.attrs?.level ?? 2); if (level === 1) return <h2 data-heading-level="1">{content}</h2>; if (level === 2) return <h3 data-heading-level="2">{content}</h3>; return <h4 data-heading-level="3">{content}</h4>; }
+  if (node.type === 'heading') {
+    const level = Number(node.attrs?.level ?? 2);
+    const text = <span className="notebook-heading-text">{content}</span>;
+    if (level === 1) return <h2 data-heading-level="1">{text}</h2>;
+    if (level === 2) return <h3 data-heading-level="2">{text}</h3>;
+    return <h4 data-heading-level="3">{text}</h4>;
+  }
   if (node.type === 'bulletList') return <ul style={{ listStyleType: notebookListStyle(node) }}>{content}</ul>;
   if (node.type === 'orderedList') return <ol start={Number(node.attrs?.start ?? 1)} style={{ listStyleType: notebookListStyle(node) }}>{content}</ol>;
   if (node.type === 'listItem') return <li>{content}</li>;

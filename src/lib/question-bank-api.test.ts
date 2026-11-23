@@ -13,6 +13,7 @@ import { requestStructuredOutput } from './deepseek';
 import { analyzeQuestionBanks, ensureOriginalAnswer, generateOriginalVariants, listQuestionBanks, prepareQuestionBanks, reviseBankQuestion, startBankAnalysis } from './question-bank-store';
 import { appendOriginalQuestions, loadOriginalSession, refreshOriginalSessionAnswers, restartOriginalSession, resumeOriginalSession, saveOriginalSession, switchOriginalMode, originalPracticeHistory } from './original-practice-store';
 import { originalPracticeAction } from './original-practice-api';
+import { claimPracticeAssignment, publishPracticeAssignment, readPracticeAssignmentSummary } from './practice-assignment';
 beforeAll(async () => {
   await db.$executeRawUnsafe('CREATE TABLE Course (id TEXT PRIMARY KEY, name TEXT NOT NULL, createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)');
   await db.$executeRawUnsafe('CREATE TABLE Material (id TEXT PRIMARY KEY, courseId TEXT NOT NULL, folderId TEXT, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, hash TEXT NOT NULL, filePath TEXT NOT NULL, fixture TEXT, chapter TEXT NOT NULL DEFAULT "未分类", status TEXT NOT NULL DEFAULT "stored", excluded BOOLEAN NOT NULL DEFAULT 0, conflictResolution TEXT, conflictFeedbackReason TEXT, conflictFeedbackNote TEXT, conflictResolvedAt DATETIME, origin TEXT NOT NULL, createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)');
@@ -21,6 +22,7 @@ beforeAll(async () => {
   await db.$executeRawUnsafe('CREATE TABLE OriginalPracticeRound (id TEXT PRIMARY KEY, sessionId TEXT NOT NULL, courseId TEXT NOT NULL, content TEXT NOT NULL, createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)');
   await db.$executeRawUnsafe('CREATE TABLE PracticeSession (id TEXT PRIMARY KEY, courseId TEXT NOT NULL, versionId TEXT NOT NULL, content TEXT NOT NULL)');
   await db.$executeRawUnsafe('CREATE TABLE Version (id TEXT PRIMARY KEY, courseId TEXT NOT NULL, sourceIds TEXT NOT NULL)');
+  await db.$executeRawUnsafe('CREATE TABLE PracticeCollection (id TEXT PRIMARY KEY, courseId TEXT NOT NULL, sourceMaterialId TEXT NOT NULL, sourceHash TEXT NOT NULL, destination TEXT NOT NULL, name TEXT NOT NULL, ordinal INTEGER NOT NULL, key TEXT NOT NULL, count INTEGER NOT NULL, content TEXT NOT NULL, createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)');
   await db.course.create({ data: { id: 'c', name: '原题测试' } });
   await db.material.create({ data: { id: 'm', courseId: 'c', name: '原题.docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', hash: 'm', size: 1, filePath: 'unused', origin: 'test', status: 'extracted' } });
   await mkdir(path.join(dataDir, 'extractions'), { recursive: true });
@@ -34,6 +36,95 @@ async function bankWithVariants(count=6) {
   return {bank,variants};
 }
 beforeEach(async () => { await db.originalPracticeRound.deleteMany(); await db.originalPracticeSession.deleteMany(); await db.originalQuestionBank.deleteMany(); vi.clearAllMocks(); await prepareQuestionBanks('c', ['m']); });
+it('copies the reviewed version once and restores the learner’s existing attempt', async () => {
+  const filePath=path.join(dataDir,'published-source.docx');
+  await writeFile(filePath,'reviewed original file');
+  await db.material.update({where:{id:'m'},data:{filePath}});
+  let bank=(await listQuestionBanks('c'))[0];
+  for(const question of bank.questions) bank=await reviseBankQuestion('c',bank.id,bank.revision,question.id,{answer:'A'});
+  const {token}=await publishPracticeAssignment('c',bank.id,bank.revision);
+  expect(await readPracticeAssignmentSummary(token)).toEqual({title:'原题.docx',questionCount:2});
+  await reviseBankQuestion('c',bank.id,bank.revision,bank.questions[0].id,{answer:'B'});
+
+  const [received, concurrent]=await Promise.all([claimPracticeAssignment(token),claimPracticeAssignment(token)]);
+  expect(concurrent).toEqual(received);
+  const copy=(await listQuestionBanks(received.courseId))[0];
+  expect(copy.questions[0]).toMatchObject({answer:'A',materialId:received.materialId});
+  const attempt=await loadOriginalSession(received.courseId,'paper',copy.questions.map(q=>q.id),'practice');
+  await saveOriginalSession(received.courseId,attempt.scope,attempt.revision,{...attempt.session,answers:{[copy.questions[0].id]:'B'}});
+  expect(await claimPracticeAssignment(token)).toEqual(received);
+  expect((await resumeOriginalSession(received.courseId,attempt.scope)).session.answers).toEqual({[copy.questions[0].id]:'B'});
+  expect(await db.material.count({where:{courseId:received.courseId}})).toBe(1);
+});
+it('rejects a stale review or a paper with missing answers before publishing',async()=>{
+  const bank=(await listQuestionBanks('c'))[0];
+  await expect(publishPracticeAssignment('c',bank.id,bank.revision+1)).rejects.toThrow(/核对/);
+  await expect(publishPracticeAssignment('c',bank.id,bank.revision)).rejects.toThrow(/答案/);
+});
+async function collectionFixture() {
+  const bank = (await listQuestionBanks('c'))[0];
+  const question = {
+    ...bank.questions[0], answer:'B', answerSource:'manual', explanation:'集合核对解析',
+    aiAlternative:{answer:'A',explanation:'集合 AI 解析'},
+  };
+  await db.$executeRaw`INSERT OR REPLACE INTO PracticeCollection (id,courseId,sourceMaterialId,sourceHash,destination,name,ordinal,key,count,content) VALUES ('snapshot-collection','c','m','m','knowledge','批注练习01',1,'annotation-1',1,${JSON.stringify([question])})`;
+  return { bank,question };
+}
+
+it('keeps the selected reviewed snapshot after saving, reopening, and restarting a collection round', async () => {
+  const { bank, question } = await collectionFixture();
+  const response = await originalPracticeAction({
+    action:'original-load',courseId:'c',context:'knowledge',collectionId:'snapshot-collection',
+    questionIds:[question.id],mode:'practice',newRound:true,
+  });
+  const loaded=await response.json();
+  expect(loaded).toMatchObject({collectionId:'snapshot-collection',questions:[question]});
+  await expect(originalPracticeAction({
+    action:'original-load',courseId:'c',context:'knowledge',collectionId:'snapshot-collection',
+    questionIds:[bank.questions[1].id],mode:'practice',newRound:true,
+  })).rejects.toThrow(/题/);
+  await expect(originalPracticeAction({
+    action:'original-load',courseId:'c',context:'knowledge',collectionId:'different-collection',
+    scope:loaded.scope,questionIds:[],mode:'practice',
+  })).rejects.toThrow(/汇总文档/);
+  await reviseBankQuestion('c',bank.id,bank.revision,question.id,{answer:'A',explanation:'题库的新解析'});
+  const saved=await saveOriginalSession('c',loaded.scope,loaded.revision,{
+    ...loaded.session,answers:{[question.id]:'B'},results:{[question.id]:{answer:'B',correct:false,source:'original'}},
+  });
+  expect(saved.session.results[question.id]).toMatchObject({correct:true,source:'manual'});
+  expect(await refreshOriginalSessionAnswers('c',saved.scope,saved.revision)).toEqual(saved);
+  expect(await resumeOriginalSession('c',saved.scope)).toEqual(saved);
+  const restarted=await restartOriginalSession('c',saved.scope,saved.revision,'practice');
+  expect(restarted).toMatchObject({collectionId:'snapshot-collection',questions:[question]});
+  expect(restarted.rounds[0]).toMatchObject({collectionId:'snapshot-collection',session:saved.session});
+});
+
+it('withholds collection exam solutions until server-graded hand-in', async () => {
+  const { question } = await collectionFixture();
+  const request={action:'original-load',courseId:'c',context:'knowledge',collectionId:'snapshot-collection',
+    questionIds:[question.id],mode:'exam',newRound:true};
+  const exam=await (await originalPracticeAction(request)).json();
+  expect(exam.questions[0]).toMatchObject({id:question.id,answer:'',explanation:''});
+  expect(exam.questions[0].aiAlternative).toBeUndefined();
+  await expect(originalPracticeAction({...request,mode:'practice'})).rejects.toThrow(/考试/);
+  expect((await resumeOriginalSession('c',exam.scope)).questions[0].answer).toBe('');
+  await expect(switchOriginalMode('c',exam.scope,exam.revision,'memorize')).rejects.toThrow(/交卷/);
+  const submitted=await saveOriginalSession('c',exam.scope,exam.revision,{
+    ...exam.session,submitted:true,finished:true,answers:{[question.id]:'B'},
+    results:{[question.id]:{answer:'B',correct:null,source:'none'}},
+  });
+  expect(submitted.questions).toEqual([question]);
+  expect(submitted.session.results[question.id]).toMatchObject({correct:true,source:'manual'});
+});
+
+it('does not use the ordinary question bank when a collection id is unknown', async () => {
+  const question = (await listQuestionBanks('c'))[0].questions[0];
+  await expect(originalPracticeAction({
+    action:'original-load',courseId:'c',context:'knowledge',
+    collectionId:'missing-collection',questionIds:[question.id],mode:'practice',newRound:true,
+  })).rejects.toThrow(/所选汇总文档/);
+  expect(await db.originalPracticeSession.count()).toBe(0);
+});
 it('rechecks unsubmitted exams inside a new practice transaction without requiring an explanation', async () => {
   const question = (await listQuestionBanks('c'))[0].questions[0];
   const exam = await loadOriginalSession('c', 'paper', [question.id], 'exam', true);
@@ -71,6 +162,27 @@ it('generates only the remaining variant count and rejects excess model output',
   expect((await listQuestionBanks('c'))[0].questions).toHaveLength(2);
   vi.mocked(requestStructuredOutput).mockResolvedValue({model:'test',output:{questions:[variant,variant]}});
   const generated=await generateOriginalVariants('c',bank.id,bank.questions[0].id,2);expect(generated.questions.filter(q=>q.origin==='variant')).toHaveLength(2);
+});
+it('rejects a choice variant for a fill question before adding it to the bank',async()=>{
+  let bank=(await listQuestionBanks('c'))[0];
+  const id=bank.questions[0].id;
+  bank=await reviseBankQuestion('c',bank.id,bank.revision,id,{
+    kind:'fill',prompt:'We _____ (know) each other for years.',options:[],
+    answer:'have known',explanation:'持续到现在的状态用现在完成时。',
+  });
+  vi.mocked(requestStructuredOutput).mockResolvedValue({model:'test',output:{questions:[{
+    kind:'single',prompt:'Choose the best answer.',options:[{label:'A',text:'has owned'},{label:'B',text:'owns'}],
+    answer:'A',explanation:'持续到现在的状态用现在完成时。',criteria:[],
+  }]}});
+  await expect(generateOriginalVariants('c',bank.id,id,1)).rejects.toThrow();
+  expect((await listQuestionBanks('c'))[0].questions).toHaveLength(bank.questions.length);
+
+  vi.mocked(requestStructuredOutput).mockResolvedValue({model:'test',output:{questions:[{
+    kind:'fill',prompt:'She _____ (own) the house since 2010.',options:[],
+    answer:'has owned',explanation:'持续到现在的状态用现在完成时。',criteria:[],
+  }]}});
+  const generated=await generateOriginalVariants('c',bank.id,id,1);
+  expect(generated.questions.at(-1)).toMatchObject({origin:'variant',kind:'fill',answer:'has owned'});
 });
 it('matches supplement answers to numbered section headings when question numbers repeat',async()=>{
   const {supplementQuestionAnswers}=await import('./question-bank-store'),bank=(await listQuestionBanks('c'))[0];

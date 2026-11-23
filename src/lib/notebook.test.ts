@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { appendDocument, contentOriginLabel, emptyNotebook, equalContent, exportNotebookMarkdown, formatGeneratedNotebook, markChangedSources, markdownDocument, notebookFromVersion, notebookOriginLabel, referenceOriginLabel, richMarkdown, richText, searchNotebook, sourceBlocks, sourceDocument } from './notebook';
-import { buildLeafSheets, readingPieces } from './notebook-pages';
+import { buildLeafSheets, buildNotebookOutline, readingPieces } from './notebook-pages';
 import { validateNotebook } from './notebook-store';
 import type { Version } from './types';
 import type { RichNode } from './notebook';
@@ -43,6 +43,33 @@ it('fits each knowledge point to its available paper space without losing or rep
   expect(sheets.filter(sheet => sheet.page.id === 'long-title')).toHaveLength(2);
   for (const page of pages) expect(sheets.filter(sheet => sheet.page.id === page.id).flatMap(sheet => sheet.pieces)).toEqual(readingPieces(page));
 });
+it('starts a continuation after 24 ruled lines without dropping any paragraphs', () => {
+  const lineHeight = 26;
+  const page = { id: 'ruled', title: '横线活页', chapterId: null, doc: markdownDocument(Array.from({ length: 25 }, (_, index) => `第 ${index + 1} 行`).join('\n\n')) };
+  const pieces = readingPieces(page);
+  const heights = Object.fromEntries(pieces.map(piece => [`${page.id}:${piece.index}`, lineHeight]));
+  const sheets = buildLeafSheets({ ...emptyNotebook(), pages: [page] }, 420, heights, 900, { lineHeight, columns: 24 });
+  expect(sheets.map(sheet => sheet.pieces.length)).toEqual([24, 1]);
+  expect(sheets.flatMap(sheet => sheet.pieces)).toEqual(pieces);
+});
+
+it('builds a three-level outline with the actual sheet and nested heading position', () => {
+  const heading = (text: string, level: number): RichNode => ({ type: 'heading', attrs: { level }, content: [{ type: 'text', text }] });
+  const page = { id: 'p', title: '一册笔记', chapterId: null, doc: { type: 'doc', content: [
+    heading('第一章', 1),
+    { type: 'paragraph', content: [{ type: 'text', text: '正文' }] },
+    { type: 'orderedList', content: [{ type: 'listItem', content: [{ type: 'blockquote', content: [heading('小节', 2), heading('同名题目', 3)] }] }] },
+    heading('同名题目', 1),
+  ] } as RichNode };
+  const document = validateNotebook({ ...emptyNotebook(), pages: [page] });
+  const sheets = buildLeafSheets(document, 340, { 'p:0': 40, 'p:1': 360, 'p:2': 100, 'p:3': 40 }, 420);
+  const entries = buildNotebookOutline(sheets).get(page.id)!;
+  expect(entries.map(entry => [entry.title, entry.level, entry.sheetIndex])).toEqual([['第一章', 1, 0], ['同名题目', 1, 1]]);
+  expect(entries[0].children[0]).toMatchObject({ title: '小节', level: 2, sheetIndex: 1, pieceIndex: 2, headingIndex: 0 });
+  expect(entries[0].children[0].children[0]).toMatchObject({ title: '同名题目', level: 3, sheetIndex: 1, pieceIndex: 2, headingIndex: 1 });
+  expect(entries[0].children[0].children[0].id).not.toBe(entries[1].id);
+});
+
 it('breaks a run of headings before their combined content exceeds a small sheet', () => {
   const page = { id: 'p', title: '笔记', chapterId: null, doc: markdownDocument('# 标题\n\n## 重点\n\n### 比较\n\n后面的内容。') };
   const heights = { 'p:0': 50, 'p:1': 50, 'p:2': 50, 'p:3': 150 };

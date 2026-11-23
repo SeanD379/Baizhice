@@ -21,10 +21,14 @@ export async function notebookDraft(action: 'read' | 'write' | 'delete', courseI
     }).catch(reason => action === 'write' ? reject(reason) : resolve(null));
   });
 }
+async function notebookJson(response: Response, fallback: string) {
+  return response.json().catch(() => { throw new Error(fallback); });
+}
 async function readNotebook(courseId: string): Promise<NotebookData> {
   const response = await workspaceFetch(`/api/notebooks/${encodeURIComponent(courseId)}`, { cache: 'no-store' });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error ?? '暂时无法读取笔记。');
+  const fallback = '暂时无法读取笔记，请重试。';
+  const data = await notebookJson(response, fallback);
+  if (!response.ok) throw new Error(data.error ?? fallback);
   return data;
 }
 export function useNotebookStore(courseId: string, enabled: boolean) {
@@ -69,7 +73,7 @@ export function useNotebookStore(courseId: string, enabled: boolean) {
       }
       setStatus('正在保存');
       const response = await workspaceFetch(endpoint, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(mutation) });
-      const result = await response.json();
+      const result = await notebookJson(response, '暂时无法保存笔记，请重试。');
       if (turn !== epoch.current) return false;
       if (response.status === 409 && result.current) {
         if (!equalContent(result.current.document, mutation.document)) { setRemoteConflict(result.current); return false; }
@@ -124,7 +128,7 @@ export function useNotebookStore(courseId: string, enabled: boolean) {
       if (document.visibilityState === 'hidden' || inFlight.current || conflictRef.current) return;
       if (dirty.current || pending.current || checkpoint.current) { await flush(); return; }
       const turn = epoch.current;
-      try { const remote = await readNotebook(courseId); if (turn !== epoch.current || dirty.current || inFlight.current) return; if (remote.revision !== current.current?.revision) { if (editingActive.current) { setRemoteConflict(remote); return; } baseline.current = remote; publish(remote); setStatus('已同步'); } }
+      try { const remote = await readNotebook(courseId); if (turn !== epoch.current || dirty.current || inFlight.current) return; if (remote.revision !== current.current?.revision) { if (editingActive.current) { setRemoteConflict(remote); return; } baseline.current = remote; publish(remote); setError(''); setStatus('已同步'); } }
       catch { /* Keep the last readable notebook while disconnected. */ }
     };
     const interval = setInterval(() => void refresh(), 3000);
@@ -164,6 +168,24 @@ export function useNotebookStore(courseId: string, enabled: boolean) {
     if (dirty.current) { checkpoint.current = '保留同步冲突稿'; void retainDraft({ data: current.current!, mutation: null }).catch(() => {}); }
     else void notebookDraft('delete', courseId);
   }
-  return { data: data?.courseId === courseId ? data : null, status, error, conflict: conflict?.courseId === courseId ? conflict : null, update, flush, resolveConflict, setEditingActive, getCurrent: () => current.current, reload: async () => { if (!current.current || await flush()) { const remote = await readNotebook(courseId); baseline.current = remote; publish(remote); setError(''); setStatus('已保存'); } } };
+  async function reload() {
+    const turn = epoch.current;
+    if (current.current && !await flush()) return;
+    try {
+      const remote = await readNotebook(courseId);
+      if (turn !== epoch.current || dirty.current || inFlight.current) return;
+      baseline.current = remote;
+      publish(remote);
+      setError('');
+      setStatus('已保存');
+    } catch (reason) {
+      if (turn === epoch.current && !current.current) {
+        setError(reason instanceof Error ? reason.message : '暂时无法读取笔记，请重试。');
+        setStatus('笔记暂不可用');
+      }
+      throw reason;
+    }
+  }
+  return { data: data?.courseId === courseId ? data : null, status, error, conflict: conflict?.courseId === courseId ? conflict : null, update, flush, resolveConflict, setEditingActive, getCurrent: () => current.current, reload };
 }
 export type NotebookStore = ReturnType<typeof useNotebookStore>;

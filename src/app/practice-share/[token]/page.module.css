@@ -1,0 +1,89 @@
+.page {
+  min-height: 100dvh;
+  background: radial-gradient(ellipse at 50% 0, var(--theme-success-bg), transparent 65%), var(--theme-canvas);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 68px;
+  padding: 12px max(20px, calc((100% - 1060px) / 2));
+  border-bottom: 1px solid var(--theme-border);
+  background: var(--theme-surface);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 16px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.workbench {
+  min-height: 36px;
+  padding: 7px 12px;
+}
+
+.main {
+  max-width: 620px;
+  padding: clamp(44px, 10vh, 112px) 20px 44px;
+}
+
+.main .card {
+  padding: clamp(24px, 5vw, 44px);
+}
+
+.icon {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 15px;
+  color: var(--theme-success);
+  background: var(--theme-success-bg);
+  margin-bottom: 20px;
+}
+
+.card h1 {
+  font-size: clamp(26px, 4vw, 38px);
+  font-weight: 680;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.count {
+  margin-top: 10px;
+  color: var(--theme-muted);
+  font-size: 15px;
+}
+
+.actions {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+  margin-top: 26px;
+  padding-top: 24px;
+  border-top: 1px solid var(--theme-border);
+}
+
+.actions :global(.btn) {
+  min-height: 44px;
+}
+
+.actions p {
+  color: var(--theme-muted);
+}
+
+.actions p[role='alert'] {
+  color: var(--theme-danger);
+}
+
+@media (max-width: 540px) {
+  .actions :global(.btn) {
+    width: 100%;
+  }
+}

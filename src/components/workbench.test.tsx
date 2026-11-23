@@ -8,10 +8,13 @@ import { ThemeProvider } from './ui-theme';
 import { UserPreferencesProvider } from './user-preferences';
 const notebookFlush = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('./use-notebook', () => ({ useNotebookStore: () => ({ data: { courseId: 'probability', revision: 1, updatedAt: '2026-09-29', document: { chapters: [], pages: [], inbox: [], trash: [] } }, status: '已保存', error: '', conflict: null, setEditingActive: vi.fn(), update: vi.fn(), flush: notebookFlush, reload: async () => {}, getCurrent: () => ({ revision: 1 }) }) }));
-vi.mock('./material-study-reader', () => ({ MaterialStudyReader: () => <div>原文件阅读与批注</div> }));
+vi.mock('./material-study-reader', () => ({
+  MaterialStudyReader: ({ material, onPractice }: { material: { id: string }; onPractice: (id: string, area: 'knowledge', activity: 'file') => void }) =>
+    <div>原文件阅读与批注<button type="button" onClick={() => onPractice(material.id, 'knowledge', 'file')}>前往练习</button></div>,
+}));
 vi.mock('./file-practice', () => ({ FilePractice: ({onSource}:{onSource:(ref:{materialId:string;name:string;page:number;snippet:string;location:'paragraph'})=>void}) => <button onClick={()=>onSource({materialId:'preview-file',name:'讲义.docx',page:12,snippet:'原文件中的题目',location:'paragraph'})}>查看出处</button> }));
 vi.mock('./original-file-preview', () => ({ OriginalFilePreview: ({material,initialPage,studyAnnotations}:{material:{id:string};initialPage:number;studyAnnotations:{focusAnchor:{quote:string}}}) => <div data-original-preview={material.id} data-preview-page={initialPage} data-preview-quote={studyAnnotations.focusAnchor.quote}/> }));
-vi.mock('./original-practice-center', () => ({ OriginalPracticeCenter: ({context,initialQuestion,initialMaterialId,initialScope,selectionOnlyOnEntry,onStart}:{context:string;initialQuestion?:number|string;initialMaterialId?:string;initialScope?:string;selectionOnlyOnEntry?:boolean;onStart?:(scope:string)=>void}) => <div data-original-context={context} data-original-selection-only={!!selectionOnlyOnEntry} data-original-material={initialMaterialId} data-original-scope={initialScope}>直接练原题 {initialQuestion}{selectionOnlyOnEntry && <button type="button" onClick={() => onStart?.('started-scope')}>开始选中的原题练习</button>}</div> }));
+vi.mock('./original-practice-center', () => ({ OriginalPracticeCenter: ({context,initialQuestion,initialMaterialId,initialScope,selectionOnlyOnEntry,inlineManagement,onStart}:{context:string;inlineManagement?:boolean;initialQuestion?:number|string;initialMaterialId?:string;initialScope?:string;selectionOnlyOnEntry?:boolean;onStart?:(scope:string)=>void}) => <div data-original-context={context} data-original-inline={!!inlineManagement} data-original-selection-only={!!selectionOnlyOnEntry} data-original-material={initialMaterialId} data-original-scope={initialScope}>直接练原题 {initialQuestion}{selectionOnlyOnEntry && <button type="button" onClick={() => onStart?.('started-scope')}>开始选中的原题练习</button>}</div> }));
 
 let root: Root;
 let container: HTMLDivElement;
@@ -243,17 +246,18 @@ it('opens a knowledge homepage first and enters question selection after choosin
   expect(container.textContent).toContain('资料与知识点库');
 });
 
-it('starts with the original navigation collapsed and no persistent content list', async () => {
+it('starts with the navigation expanded and no persistent content list', async () => {
   await renderWorkbench();
   expect(container.querySelector('.shell-list-pane')).toBeNull();
-  expect(container.querySelector('.app-shell')?.classList.contains('sidebar-collapsed')).toBe(true);
+  expect(container.querySelector('.app-shell')?.classList.contains('sidebar-collapsed')).toBe(false);
   const navigation = container.querySelector('aside[aria-label="学习导航"]')!;
   expect([...navigation.querySelectorAll('.nav-item')].map(button => button.getAttribute('aria-label'))).toEqual(['新对话', '学习分析', '我的资料', '我的活页笔记', '练习中心']);
   expect(container.querySelector('.chat-heading button[aria-label="对话历史"]')).toBeTruthy();
-  expect(container.querySelector('button[aria-label="展开侧边栏"]')).toBeTruthy();
+  expect(container.querySelector('button[aria-label="收起侧边栏"]')).toBeTruthy();
 });
 
 it('expands navigation names, collapses them again and restores the preference', async () => {
+  window.localStorage.setItem('lms.app-shell-5.navigation-collapsed', 'true');
   await renderWorkbench();
   await act(async () => (container.querySelector('button[aria-label="展开侧边栏"]') as HTMLButtonElement).click());
   expect(container.querySelector('.app-shell')?.classList.contains('sidebar-collapsed')).toBe(false);
@@ -315,9 +319,19 @@ it('opens the selected original paper beyond the legacy 23-question limit', asyn
   await vi.waitFor(() => expect(container.querySelector('[data-original-context="paper"]')?.textContent).toContain('50'));
 });
 
+it('offers adding a course inside the course shelf', async () => {
+  await renderWorkbench();
+  expect(container.querySelector('.sidebar-course [aria-label="添加课程"]')).toBeNull();
+  const switcher = container.querySelector<HTMLButtonElement>('.sidebar-course .course-select-trigger')!;
+  await act(async () => switcher.click());
+  const addCourse = document.querySelector<HTMLButtonElement>('.course-book-add')!;
+  expect(addCourse.textContent).toContain('添加新课程');
+  await act(async () => addCourse.click());
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('添加一本课程书');
+});
+
 it('collapses the desktop sidebar without changing the active view', async () => {
   await renderWorkbench();
-  await act(async () => (container.querySelector('button[aria-label="展开侧边栏"]') as HTMLButtonElement).click());
   const toggle = container.querySelector('button[aria-label="收起侧边栏"]') as HTMLButtonElement;
   expect(toggle).toBeTruthy();
   expect(container.querySelector('.nav-item[aria-current="page"]')?.textContent).toContain('新对话');
@@ -339,7 +353,7 @@ it('restores a valid saved sidebar preference', async () => {
 it('ignores an invalid saved sidebar preference', async () => {
   window.localStorage.setItem('lms.app-shell-5.navigation-collapsed', 'sometimes');
   await renderWorkbench();
-  expect(container.querySelector('.app-shell')?.classList.contains('sidebar-collapsed')).toBe(true);
+  expect(container.querySelector('.app-shell')?.classList.contains('sidebar-collapsed')).toBe(false);
   expect(window.localStorage.getItem('lms.app-shell-5.navigation-collapsed')).toBe('sometimes');
 });
 
@@ -388,7 +402,24 @@ it('allows personal notes when a course contains only exam papers', async () => 
   await act(async () => root.render(<Workbench />));
   await vi.waitFor(() => expect(container.textContent).toContain('从第一张活页开始'));
   expect(container.querySelector('.loose-heading h1')?.textContent).toBe('我的活页笔记');
-  expect(container.querySelector('.loose-empty')?.textContent).toContain('写第一张活页');
+  const settingsToggle = container.querySelector<HTMLButtonElement>('button[aria-label="阅读设置"]')!;
+  await act(async () => settingsToggle.click());
+  const settings = document.getElementById(settingsToggle.getAttribute('aria-controls')!)!;
+  const sizeOptions = settings.querySelector('[aria-label="字号"]')!;
+  expect(sizeOptions.querySelector('[aria-pressed="true"]')?.textContent).toContain('标准');
+  await act(async () => sizeOptions.querySelector<HTMLElement>('[data-size="large"]')!.closest('button')!.click());
+  expect(container.querySelector('.loose-notebook')?.classList.contains('font-large')).toBe(true);
+  expect(settings.querySelector('[aria-label="空白纸"]')?.getAttribute('aria-pressed')).toBe('true');
+  expect(settings.querySelector('[role="switch"][aria-label="固定目录"]')).toBeTruthy();
+  await act(async () => settingsToggle.click());
+  const emptyState = container.querySelector('.loose-empty')!;
+  expect(emptyState.querySelector('p')).toBeNull();
+  expect([...emptyState.querySelectorAll('button')].map(button => button.textContent)).toEqual(['写第一张活页']);
+  expect(container.querySelector('.loose-heading')?.textContent).toContain('从资料整理');
+  await act(async () => emptyState.querySelector('button')!.click());
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain('活页笔记名称');
+  expect(dialog.querySelector('select')).toBeNull();
 });
 
 it('keeps an old exam-question summary in history instead of showing it as knowledge review', async () => {
@@ -445,7 +476,14 @@ it('lets readers choose extracted notes on review and practice pages even with a
   expect(practicePicker.textContent).toContain('练习题.docx');
   expect(practicePicker.textContent).toContain('先选资料整理知识点');
   expect(container.textContent).toContain('从资料到知识点');
+  const originalPanel = container.querySelector<HTMLElement>('section[aria-label="读取与核对原题"]')!;
+  expect(originalPanel).toBeTruthy();
+  expect(originalPanel.closest('details')).toBeNull();
+  expect(originalPanel.querySelector('[data-original-context="knowledge"][data-original-inline="true"]')).toBeTruthy();
+  expect(practicePicker.querySelector('[role="status"]')?.textContent).toContain('已选 0 份');
   await act(async () => (practicePicker.querySelector('input[type="checkbox"]') as HTMLInputElement).click());
+  expect(practicePicker.querySelector('[role="status"]')?.textContent).toContain('已选 1 份');
+  expect(practicePicker.querySelector('.hub-source-selection li')?.textContent).toBe('练习题.docx');
   await act(async () => (practicePicker.querySelector('.btn-primary') as HTMLButtonElement).click());
   await vi.waitFor(() => expect(document.body.querySelector('.generation-material')?.textContent).toContain('练习题.docx'));
 });
@@ -575,15 +613,33 @@ it('shows when the reference conclusion has been adopted', async () => {
   expect(Array.from(container.querySelectorAll('button')).some(button => button.textContent === '重新核对')).toBe(true);
 });
 
-it('keeps an inbox file pending until its course is confirmed', async () => {
+it('keeps a pending upload in place and uses the imported file in the chosen course', async () => {
   currentWorkspace = { ...workspace, courses: [...workspace.courses, { id: 'chinese', name: '高中语文' }] };
+  let imported = false;
+  let finishExtraction!: (value: Response) => void;
+  const extraction = new Promise<Response>(resolve => { finishExtraction = resolve; });
   let item = { id: 'inbox-1', name: '课堂笔记.txt', mime: 'text/plain', size: 42, source: '本机上传', courseId: 'probability', createdAt: '2026-09-27T00:00:00.000Z' };
   vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
-    if (url === '/api/workspace') return response(currentWorkspace);
-    if (url === '/api/import-inbox' && !options?.method) return response([item]);
+    if (url.startsWith('/api/workspace')) return response(currentWorkspace);
+    if (url === '/api/import-inbox' && !options?.method) return response(imported ? [] : [item]);
     if (url === '/api/import-inbox/inbox-1' && options?.method === 'PATCH') {
       item = { ...item, courseId: JSON.parse(options.body as string).courseId };
       return response(item);
+    }
+    if (url === '/api/import-inbox/inbox-1' && options?.method === 'POST') {
+      imported = true;
+      const material = { ...item, id: 'imported-file', status: 'stored', origin: 'upload', chapter: '', fixture: null, excluded: false };
+      currentWorkspace = { ...currentWorkspace, materials: [
+        { ...material, id: 'same-name', courseId: 'probability' },
+        material,
+      ] };
+      return response({ material, duplicate: false });
+    }
+    if (url.endsWith('/extraction')) return extraction;
+    if (url.startsWith('/api/chat') && (options?.method === 'POST' || url.includes('conversationId=sourced-chat'))) {
+      const userMessage = { id: 'u', role: 'user', content: '请根据这份资料出几道练习题。', status: 'complete', createdAt: '2026-11-20T00:00:00Z', attachments: [] };
+      const assistantMessage = { ...userMessage, id: 'a', role: 'assistant', content: '根据讲义，第 1 题。' };
+      return response({ conversation: { id: 'sourced-chat' }, userMessage, assistantMessage, messages: [userMessage, assistantMessage], conversations: [] });
     }
     return response({ conversations: [], messages: [] });
   }));
@@ -593,11 +649,50 @@ it('keeps an inbox file pending until its course is confirmed', async () => {
   await act(async () => (container.querySelector('.page-heading button') as HTMLButtonElement).click());
   await vi.waitFor(() => expect(document.querySelector('.inbox-row')?.textContent).toContain('课堂笔记.txt'));
   expect(vi.mocked(fetch).mock.calls.some(([url, options]) => url === '/api/import-inbox/inbox-1' && options?.method === 'POST')).toBe(false);
-  const select = document.querySelector('select[aria-label="课堂笔记.txt所属课程"]') as HTMLSelectElement;
+  const uploadDialog = document.querySelector('[role="dialog"]')!;
+  const paste = [...uploadDialog.querySelectorAll('button')].find(button => button.textContent === '粘贴文本')!;
+  const files = [...uploadDialog.querySelectorAll('button')].find(button => button.textContent === '上传文件')!;
+  expect(uploadDialog.textContent).not.toContain('QQ、网盘文件');
+  await act(async () => paste.click());
+  expect(paste.getAttribute('aria-pressed')).toBe('true');
+  expect(uploadDialog.querySelector('textarea')?.closest('[hidden]')).toBeNull();
+  expect(uploadDialog.querySelector('input[type=file]')?.parentElement?.hidden).toBe(true);
+  await act(async () => files.click());
+  expect(uploadDialog.querySelector('input[type=file]')?.parentElement?.hidden).toBe(false);
+  const select = uploadDialog.querySelector<HTMLSelectElement>('select[aria-label="导入位置"]')!;
+  expect(select).toBeTruthy();
+  expect(uploadDialog.querySelector('.inbox-row')!.compareDocumentPosition(select) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   await act(async () => { select.value = 'chinese'; select.dispatchEvent(new Event('change', { bubbles: true })); });
   await vi.waitFor(() => expect(item.courseId).toBe('chinese'));
   await act(async () => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(button => button.textContent === '稍后处理')?.click());
-  await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>('.nav-item')).find(button => button.textContent?.includes('我的资料'))?.click());
+  expect(window.location.search).toBe('?course=probability&view=library');
   await act(async () => (container.querySelector('.page-heading button') as HTMLButtonElement).click());
-  await vi.waitFor(() => expect((document.querySelector('select[aria-label="课堂笔记.txt所属课程"]') as HTMLSelectElement).value).toBe('chinese'));
+  await vi.waitFor(() => expect(document.querySelector('.modal-footer')?.textContent).toContain('导入到高中语文'));
+  const clickText = async (label: string) => {
+    const button = [...document.querySelectorAll<HTMLButtonElement>('button')].find(entry => entry.textContent?.trim() === label && !entry.disabled);
+    expect(button, label).toBeTruthy();
+    await act(async () => button!.click());
+  };
+  await clickText('导入到高中语文');
+  await vi.waitFor(() => expect(document.querySelector('.inbox-results')?.textContent).toContain('正在提取文字'));
+  await clickText('打开资料');
+  expect(window.location.search).toBe('?course=chinese&view=library');
+  expect(container.querySelector('a[href$="/api/files/imported-file"]')).toBeTruthy();
+  await act(async () => {
+    currentWorkspace = { ...currentWorkspace, materials: currentWorkspace.materials.map(material => material.id === 'imported-file' ? { ...material, status: 'extracted' } : material) };
+    finishExtraction(response({ result: { state: 'complete', pages: [{ state: 'extracted', text: '本次课程原文' }] } }));
+  });
+  await clickText('前往练习');
+  expect(window.location.search).toBe('?course=chinese&view=practice&section=knowledge&activity=file&paper=imported-file');
+  await clickText('返回资料');
+  expect(window.location.search).toBe('?course=chinese&view=library');
+  expect(container.querySelector('a[href$="/api/files/imported-file"]')).toBeTruthy();
+  await clickText('新对话');
+  await clickText('根据资料出题');
+  await act(async () => (document.querySelector('[role="dialog"] input[type="checkbox"]') as HTMLInputElement).click());
+  await clickText('使用所选资料');
+  await act(async () => (container.querySelector('button[aria-label="发送消息"]') as HTMLButtonElement).click());
+  const request = vi.mocked(fetch).mock.calls.find(([url, options]) => url === '/api/chat' && options?.method === 'POST');
+  expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({ courseId: 'chinese', materialIds: ['imported-file'] });
+  expect(container.textContent).toContain('根据讲义，第 1 题。');
 });

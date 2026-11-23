@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { mkdir, writeFile, unlink } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { getPracticeCollection, mergePracticeCollections } from './practice-collection-store';
 import path from 'node:path';
 vi.mock('./db', async () => {
   const {PrismaClient}=await import('@prisma/client'),fs=await import('node:fs/promises'),path=await import('node:path');
@@ -28,6 +30,7 @@ const tables=[
   'CREATE TABLE Course (id TEXT PRIMARY KEY,name TEXT NOT NULL,createdAt DATETIME DEFAULT CURRENT_TIMESTAMP)',
   'CREATE TABLE Material (id TEXT PRIMARY KEY,courseId TEXT NOT NULL,folderId TEXT,name TEXT NOT NULL,mime TEXT NOT NULL,size INTEGER NOT NULL,hash TEXT NOT NULL,filePath TEXT NOT NULL,fixture TEXT,chapter TEXT NOT NULL DEFAULT "未分类",status TEXT NOT NULL DEFAULT "stored",excluded BOOLEAN NOT NULL DEFAULT 0,conflictResolution TEXT,conflictFeedbackReason TEXT,conflictFeedbackNote TEXT,conflictResolvedAt DATETIME,origin TEXT NOT NULL,createdAt DATETIME DEFAULT CURRENT_TIMESTAMP)',
   'CREATE TABLE MaterialAnnotation (id TEXT PRIMARY KEY,courseId TEXT NOT NULL,materialId TEXT NOT NULL,sourceHash TEXT NOT NULL,content TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 1,createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,updatedAt DATETIME NOT NULL)',
+  'CREATE TABLE PracticeCollection (id TEXT PRIMARY KEY,courseId TEXT NOT NULL,sourceMaterialId TEXT NOT NULL,sourceHash TEXT NOT NULL,destination TEXT NOT NULL,name TEXT NOT NULL,ordinal INTEGER NOT NULL,key TEXT NOT NULL,count INTEGER NOT NULL,content TEXT NOT NULL,createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(courseId,sourceMaterialId,destination,ordinal),UNIQUE(courseId,sourceMaterialId,destination,key))',
   'CREATE TABLE MaterialStudyTask (id TEXT PRIMARY KEY,courseId TEXT NOT NULL,fingerprint TEXT NOT NULL,content TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 1,createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,updatedAt DATETIME NOT NULL,UNIQUE(courseId,fingerprint))',
   'CREATE TABLE Version (id TEXT PRIMARY KEY,courseId TEXT NOT NULL,number INTEGER NOT NULL,title TEXT NOT NULL,content TEXT NOT NULL,sourceIds TEXT NOT NULL,summary TEXT NOT NULL,createdAt DATETIME DEFAULT CURRENT_TIMESTAMP)',
   'CREATE TABLE Notebook (courseId TEXT PRIMARY KEY,content TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 1,updatedAt DATETIME NOT NULL)',
@@ -39,12 +42,12 @@ const tables=[
 ];
 beforeAll(async()=>{for(const sql of tables)await db.$executeRawUnsafe(sql);await db.course.create({data:{id:'c',name:'学习整理测试'}});await mkdir(path.join(dataDir,'extractions'),{recursive:true});});
 afterAll(async()=>db.$disconnect());
-async function material(id='m',texts=['条件成立时，概念甲可用于解释关系乙。']) {
-  const saved=await db.material.create({data:{id,courseId:'c',name:`${id}.docx`,mime:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',size:1,hash:id.repeat(64).slice(0,64),filePath:'unused',origin:'test',status:'extracted'}});
+async function material(id='m',texts=['条件成立时，概念甲可用于解释关系乙。'],name=`${id}.docx`) {
+  const saved=await db.material.create({data:{id,courseId:'c',name,mime:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',size:1,hash:id.repeat(64).slice(0,64),filePath:'unused',origin:'test',status:'extracted'}});
   await writeFile(path.join(dataDir,'extractions',`${id}.json`),JSON.stringify({state:'complete',pageCount:texts.length,sourceCount:texts.length,continuation:{startSource:1,hasMore:false},durationMs:1,updatedAt:'2026-10-04',pages:texts.map((text,index)=>({page:index+1,text,method:'docx-text',state:'extracted',warnings:[]}))}));
   return saved;
 }
-beforeEach(async()=>{await db.practiceQuestionState.deleteMany();await db.originalPracticeSession.deleteMany();await db.practiceSession.deleteMany();await db.originalQuestionBank.deleteMany();await db.materialStudyTask.deleteMany();await db.materialAnnotation.deleteMany();await db.notebookMutation.deleteMany();await db.notebookSnapshot.deleteMany();await db.notebook.deleteMany();await db.version.deleteMany();await db.material.deleteMany();vi.clearAllMocks();await material();vi.mocked(generateWithDeepSeek).mockImplementation(async pages=>({model:'test',output:{sections:[{title:'概念甲的条件',body:'条件成立时可用概念甲解释关系乙。',refs:[{materialId:pages[0].materialId,page:pages[0].page,snippet:pages[0].text.slice(0,100)}]}],warnings:[]}}));});
+beforeEach(async()=>{await db.practiceQuestionState.deleteMany();await db.originalPracticeSession.deleteMany();await db.practiceSession.deleteMany();await db.originalQuestionBank.deleteMany();await db.$executeRawUnsafe('DELETE FROM PracticeCollection');await db.materialStudyTask.deleteMany();await db.materialAnnotation.deleteMany();await db.notebookMutation.deleteMany();await db.notebookSnapshot.deleteMany();await db.notebook.deleteMany();await db.version.deleteMany();await db.material.deleteMany();vi.clearAllMocks();await material();vi.mocked(generateWithDeepSeek).mockImplementation(async pages=>({model:'test',output:{sections:[{title:'概念甲的条件',body:'条件成立时可用概念甲解释关系乙。',refs:[{materialId:pages[0].materialId,page:pages[0].page,snippet:pages[0].text.slice(0,100)}]}],warnings:[]}}));});
 async function finished(task:MaterialStudyTask){await vi.waitFor(async()=>{const row=await db.materialStudyTask.findUniqueOrThrow({where:{id:task.id}});expect(['queued','running']).not.toContain(JSON.parse(row.content).state);},{timeout:5000});return getMaterialStudyTask('c',task.id);}
 const anchor=(quote='条件成立时，概念甲可用于解释关系乙。')=>annotationAnchorSchema.parse({kind:'text',quote,displayPage:1,rects:[]});
 it.each(['notebook','mistakes','papers'] as const)('persists and adopts a reviewed question into %s without creating practice attempts',async destination=>{
@@ -103,6 +106,78 @@ it('stages detected questions for review and adopts only approved questions into
   await adoptMaterialStudy({courseId:'c',taskId:task.id,revision:approved.revision,chosenIds:[task.sections[0].id],targets:[]});expect(await db.originalQuestionBank.count()).toBe(1);
 });
 
+it('automatically collects selected source questions and keeps uncertain AI answers in the draft',async()=>{
+  await db.material.deleteMany();
+  await material('m',['名词解释','1.金融远期','2.保本基金']);
+  vi.mocked(generateWithDeepSeek).mockImplementation(async(_pages,_annotations,_preset,questions=[])=>({model:'test',output:{sections:[],questionIds:questions.map(question=>question.id),warnings:[]}}));
+  vi.mocked(requestStructuredOutput).mockImplementation(async input=>{
+    if(input.name==='study_collection_review'){
+      const [{id}]=JSON.parse(input.input);
+      return {model:'test',output:{results:[{id,issue:'参考答案缺少依据。'}]}};
+    }
+    return {model:'test',output:{answers:[{questionId:JSON.parse(input.input).questions[0].questionId,answer:'AI参考答案',explanation:'AI解析',topics:[],criteria:[],warnings:[]}]}};
+  });
+  const [bank]=await prepareQuestionBanks('c',['m']);
+  await reviseBankQuestion('c',bank.id,bank.revision,bank.questions[0].id,{answer:'用户已补充答案'});
+  const task=await finished(await organizeMaterial({courseId:'c',mode:'material',routing:'auto',materialIds:['m'],confirmed:true,supplementAnswers:true}));
+  const result=await materialStudyAction({action:'study-adopt',courseId:'c',taskId:task.id,revision:task.revision,chosenIds:task.sections.map(section=>section.id),targets:[],autoReview:true}).then(response=>response.json());
+  expect(result.task.sections.map((section:MaterialStudyTask['sections'][number])=>[section.review,section.reviewIssue])).toEqual([['adopted',undefined],['pending','参考答案缺少依据。']]);
+  expect(vi.mocked(requestStructuredOutput).mock.calls.filter(([input])=>input.name==='study_collection_review')).toHaveLength(1);
+});
+it('undoes a new automatic collection and restores the edited draft',async()=>{
+  await db.material.deleteMany();
+  await material('m',['名词解释','1.汇率']);
+  vi.mocked(generateWithDeepSeek).mockImplementation(async(_pages,_annotations,_preset,questions=[])=>({model:'test',output:{sections:[],questionIds:questions.map(question=>question.id),warnings:[]}}));
+  const task=await finished(await organizeMaterial({courseId:'c',mode:'material',routing:'auto',materialIds:['m'],confirmed:true}));
+  const candidate=task.sections[0];
+  const collected=await adoptMaterialStudy({courseId:'c',taskId:task.id,revision:task.revision,chosenIds:[candidate.id],autoReview:true,targets:[]});
+  expect(collected.undoCollection?.sectionIds).toEqual([candidate.id]);
+  expect(await db.originalQuestionBank.count()).toBe(1);
+  const result=await materialStudyAction({action:'study-undo-collection',courseId:'c',taskId:task.id,revision:collected.revision}).then(response=>response.json());
+  expect(result.task.sections[0]).toMatchObject({review:'pending',question:{prompt:'汇率'}});
+  expect(result.task.sections[0].practice).toBeUndefined();
+  expect(result.task.undoCollection).toBeUndefined();
+  expect(await db.originalQuestionBank.count()).toBe(0);
+});
+it('undoes an annotated practice collection without removing another collection',async()=>{
+  await db.material.deleteMany();
+  await material('m',['名词解释','1.汇率','2.保本基金']);
+  const first=await saveMaterialAnnotation('m',{anchor:anchor('1.汇率'),instruction:'整理所选原题',confirmedText:true,destination:'practice'});
+  const second=await saveMaterialAnnotation('m',{anchor:anchor('2.保本基金'),instruction:'整理所选原题',confirmedText:true,destination:'practice'});
+  async function collect(annotationId:string){
+    const draft=await finished(await organizeMaterial({courseId:'c',mode:'annotations',annotationIds:[annotationId],confirmed:true}));
+    return adoptMaterialStudy({courseId:'c',taskId:draft.id,revision:draft.revision,chosenIds:draft.sections.map(section=>section.id),autoReview:true,targets:[]});
+  }
+  const kept=await collect(first.id);
+  const collected=await collect(second.id);
+  const keptId=kept.sections[0].practice!.collections![0].id;
+  const removedId=collected.sections[0].practice!.collections![0].id;
+  await materialStudyAction({action:'study-undo-collection',courseId:'c',taskId:collected.id,revision:collected.revision});
+  expect(await db.practiceCollection.findUnique({where:{id:removedId}})).toBeNull();
+  expect((await getPracticeCollection('c',keptId)).questions.map(question=>question.prompt)).toEqual(['汇率']);
+});
+
+it.each([false,true])('undoes a notebook addition only if later edits will be preserved (changed: %s)',async changed=>{
+  const notebook=await getNotebook('c');
+  const personal={id:'personal',title:'个人页',chapterId:null,doc:markdownDocument('已有个人编辑。')};
+  const saved=await saveNotebook('c',{...emptyNotebook(),pages:[personal]},notebook.revision,crypto.randomUUID());
+  const draft=await finished(await organizeMaterial({courseId:'c',mode:'material',materialIds:['m'],confirmed:true}));
+  const id=draft.sections[0].id;
+  vi.mocked(requestStructuredOutput).mockResolvedValue({model:'test',output:{results:[{id,issue:''}]}});
+  const adopted=await adoptMaterialStudy({courseId:'c',taskId:draft.id,revision:draft.revision,chosenIds:[id],autoReview:true,notebookRevision:saved.revision,targets:[{sectionId:id,pageId:personal.id}]});
+  const collected=await getNotebook('c');
+  expect(sourceBlocks(collected.document.pages[0].doc)).toHaveLength(1);
+  const current=changed?await saveNotebook('c',{...collected.document,pages:[{...collected.document.pages[0],title:'之后修改的标题'}]},collected.revision,crypto.randomUUID()):collected;
+  const undo=materialStudyAction({action:'study-undo-collection',courseId:'c',taskId:draft.id,revision:adopted.revision,notebookRevision:current.revision});
+  if(changed){
+    await expect(undo).rejects.toThrow('已有新改动');
+    expect((await getNotebook('c')).document.pages[0].title).toBe('之后修改的标题');
+  }else{
+    await undo;
+    expect((await getNotebook('c')).document).toEqual(saved.document);
+    expect(JSON.parse((await db.version.findFirstOrThrow({orderBy:{number:'desc'}})).content)).toEqual([]);
+  }
+});
 it('keeps mixed knowledge and questions in one draft and sends each approved item to its destination',async()=>{
   await db.material.deleteMany();await material('m',['知识点讲解','汇率是两种货币之间的兑换比率。','名词解释','1.金融远期']);
   vi.mocked(generateWithDeepSeek).mockImplementation(async(_pages,_annotations,_preset,questions=[])=>({model:'test',output:{sections:[{title:'汇率',body:'汇率是两种货币之间的兑换比率。',refs:[{materialId:'m',page:2,snippet:'汇率是两种货币之间的兑换比率。'}]}],questionIds:questions.map(question=>question.id),warnings:[]}}));
@@ -180,6 +255,86 @@ it('supplements missing draft answers only after opt-in and preserves the origin
   const adopted=await adoptMaterialStudy({courseId:'c',taskId:filled.id,revision:reviewed.revision,chosenIds:reviewed.sections.map(section=>section.id),targets:[]});
   expect(adopted.sections.every(section=>section.review==='adopted')).toBe(true);
   expect(JSON.parse((await db.originalQuestionBank.findUniqueOrThrow({where:{id:bank.id}})).content).questions[1]).toMatchObject({answer:'AI参考答案',answerSource:'ai'});
+});
+
+it('collects overlapping sections of the English demo DOCX and merges them without duplicates',async()=>{
+  await db.material.deleteMany();
+  const name='初中英语知识点选择题训练.docx';
+  const parsed=JSON.parse(execFileSync(process.execPath,['scripts/extract-document.mjs',path.join('assets','samples',name),'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],{encoding:'utf8'})) as {pages:{text:string}[]};
+  const items=parsed.pages.map(page=>page.text);
+  await material('m',items,name);
+  const left=await saveMaterialAnnotation('m',{anchor:anchor(items.slice(3,18).join('\n')),instruction:'整理所选原题',confirmedText:true,destination:'practice'});
+  const right=await saveMaterialAnnotation('m',{anchor:anchor(items.slice(13,29).join('\n')),instruction:'整理所选原题',confirmedText:true,destination:'practice'});
+  const task=await finished(await organizeMaterial({courseId:'c',mode:'annotations',annotationIds:[left.id,right.id],confirmed:true}));
+  expect(task.sections.map(section=>section.question?.number)).toEqual(['1','2','3','4','5']);
+  expect(task.sections[2]).toMatchObject({annotationIds:[left.id,right.id]});
+  const ids=task.sections.map(section=>section.id);
+  const approved=await reviseMaterialStudy({courseId:'c',taskId:task.id,revision:task.revision,approveIds:ids});
+  const request={courseId:'c',taskId:task.id,revision:approved.revision,chosenIds:ids,targets:[]};
+  const adopted=await adoptMaterialStudy(request);
+  const links=adopted.sections[2].practice!.collections!;
+  expect(links).toMatchObject([{name},{name:'初中英语知识点选择题训练（2）.docx'}]);
+  const replay=await adoptMaterialStudy(request);
+  expect(replay.revision).toBe(adopted.revision);
+  const groups=await Promise.all(links.map(link=>getPracticeCollection('c',link.id)));
+  expect(groups.map(group=>group.questions.map(question=>question.number))).toEqual([['1','2','3'],['3','4','5']]);
+  const merged=await mergePracticeCollections('c','knowledge',links.map(link=>link.id));
+  expect(merged).toMatchObject({collection:{name:'初中英语知识点选择题训练（3）.docx',count:5}});
+  if('collection' in merged){
+    expect(merged.collection.questions.map(question=>question.number)).toEqual(['1','2','3','4','5']);
+    expect(merged.collection.questions[0]).toMatchObject({answer:'B',answerSource:'original'});
+    expect(merged.collection.questions[0].explanation).toContain('第三人称单数');
+    expect(merged.collection.questions[0].prompt).not.toContain(merged.collection.questions[0].explanation);
+  }
+  expect((await getPracticeCollection('c',links[0].id)).count).toBe(3);
+  expect((await getPracticeCollection('c',links[1].id)).count).toBe(3);
+});
+
+it('keeps structured question options when a notebook batch also includes prose',async()=>{
+  await db.material.deleteMany();
+  const prompt='1. 小明问路，下列哪项是正确表达？';
+  const options='A. Excuse me B. Goodbye';
+  const prose='问路时先用礼貌用语引起对方注意，再说要去的地点。';
+  await material('m',['单选题',prompt,options,'第二章 讲义',prose]);
+  const [bank]=await prepareQuestionBanks('c',['m']);
+  await reviseBankQuestion('c',bank.id,bank.revision,bank.questions[0].id,{prompt:'老师修订后的问路题干'});
+  const question=await saveMaterialAnnotation('m',{anchor:anchor(prompt+'\n'+options),instruction:'整理所选内容',confirmedText:true,destination:'notebook'});
+  const note=await saveMaterialAnnotation('m',{anchor:anchor(prose),instruction:'整理所选内容',confirmedText:true,destination:'notebook'});
+  const task=await finished(await organizeMaterial({courseId:'c',mode:'annotations',annotationIds:[question.id,note.id],confirmed:true}));
+  expect(task.sections).toHaveLength(2);
+  expect(task.sections[0]).toMatchObject({annotationIds:[question.id],question:{prompt:'老师修订后的问路题干',options:[{label:'A',text:'Excuse me'},{label:'B',text:'Goodbye'}]}});
+  expect(task.sections[1].question).toBeUndefined();
+  expect(vi.mocked(generateWithDeepSeek).mock.calls[0][1]?.map(item=>item.annotationId)).toEqual([note.id]);
+});
+
+it('routes selected annotation originals without sending unselected questions and only supplements opted-in answers',async()=>{
+  await db.material.deleteMany();
+  const selected=['1.金融远期','2.保本基金'];
+  await material('m',['名词解释',...selected,'3.备用题']);
+  const [bank]=await prepareQuestionBanks('c',['m']);
+  await reviseBankQuestion('c',bank.id,bank.revision,bank.questions[0].id,{answer:'已有答案'});
+  vi.mocked(requestStructuredOutput).mockImplementation(async input=>({model:'test',output:{answers:[{questionId:JSON.parse(input.input).questions[0].questionId,answer:'AI答案',explanation:'AI解析',topics:[],criteria:[],warnings:[]}]}}));
+  const selection={anchor:anchor(selected.join('\n')),instruction:'整理所选原题',confirmedText:true};
+  const practice=await saveMaterialAnnotation('m',{...selection,destination:'practice'});
+  const plain=await finished(await organizeMaterial({courseId:'c',mode:'annotations',annotationIds:[practice.id],confirmed:true}));
+  expect(plain.sections.map(section=>[section.destination,section.question?.answer])).toEqual([['practice','已有答案'],['practice','']]);
+  expect(requestStructuredOutput).not.toHaveBeenCalled();
+  const batch=await saveMaterialAnnotation('m',{...selection,destination:'mistakes',supplementAnswers:true});
+  const task=await finished(await organizeMaterial({courseId:'c',mode:'annotations',annotationIds:[batch.id],confirmed:true}));
+  expect(task.sections.map(section=>[section.destination,section.question?.answer])).toEqual([['mistakes','已有答案'],['mistakes','AI答案']]);
+  expect(task.sections[0].question).toMatchObject({answer:'已有答案',answerSource:'manual',aiAlternative:{answer:'AI答案',explanation:'AI解析'}});
+  expect(task.sections[0].body).toContain('【AI 参考答案】AI答案');
+  expect(task.sections[1].question).toMatchObject({answerSource:'ai',explanation:'AI解析',explanationSource:'ai'});
+  const approved=await reviseMaterialStudy({courseId:'c',taskId:task.id,revision:task.revision,approveIds:task.sections.map(section=>section.id)});
+  const adopted=await adoptMaterialStudy({courseId:'c',taskId:task.id,revision:approved.revision,chosenIds:approved.sections.map(section=>section.id),targets:[]});
+  expect(adopted.sections.every(section=>section.practice?.section==='mistakes')).toBe(true);
+  const collection=await getPracticeCollection('c',adopted.sections[0].practice!.collections![0].id);
+  expect(collection.questions[0]).toMatchObject({answer:'已有答案',aiAlternative:{answer:'AI答案',explanation:'AI解析'}});
+  expect(await db.practiceQuestionState.count({where:{manualWrong:true}})).toBe(0);
+  const canonical=await db.originalQuestionBank.findFirstOrThrow({where:{materialId:'m'}});
+  expect(JSON.parse(canonical.content).questions[0]).not.toHaveProperty('aiAlternative');
+  expect(requestStructuredOutput).toHaveBeenCalledTimes(2);
+  expect(generateWithDeepSeek).not.toHaveBeenCalled();
 });
 
 it('preserves question drafts when opted-in answer generation fails and can retry existing drafts',async()=>{

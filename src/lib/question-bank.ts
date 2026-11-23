@@ -90,12 +90,18 @@ export function parseOriginalQuestions(material: { id: string; name: string; mim
       }
     }
     else if(targets.length===1&&full){
-      const explanation=full.match(/(?:【\s*解析\s*】|解析\s*[:：])\s*([\s\S]+)/);
-      targets[0].answer=clean(explanation?full.slice(0,explanation.index):full);
-      targets[0].answerSource='original';
-      const answerSources:OriginalSource[]=[];addSources(answerSources,answer.chunks);targets[0].answerRefs=answerSources.map(source=>({...source,materialId:material.id,sourceHash:material.hash}));
-      if(explanation)targets[0].explanation=clean(explanation[1]);
-      addSources(targets[0].sources,answer.chunks);
+      const target=targets[0];
+      const marked=full.match(/(?:【\s*解析\s*】|解析\s*[:：])\s*([\s\S]+)/);
+      const optionWithExplanation=!marked&&['single','multiple'].includes(target.kind)
+        ? full.match(/^([A-H]+)(?:[^\S\r\n]{2,}|\r?\n)(\S[\s\S]*)$/)
+        : null;
+      const splitOption=optionWithExplanation&&(target.kind==='multiple'||optionWithExplanation[1].length===1)&&[...optionWithExplanation[1]].every(label=>target.options.some(option=>option.label===label))?optionWithExplanation:null;
+      target.answer=clean(marked?full.slice(0,marked.index):splitOption?.[1]??full);
+      target.answerSource='original';
+      const answerSources:OriginalSource[]=[];addSources(answerSources,answer.chunks);target.answerRefs=answerSources.map(source=>({...source,materialId:material.id,sourceHash:material.hash}));
+      const explanation=marked?.[1]??splitOption?.[2];
+      if(explanation)target.explanation=clean(explanation);
+      addSources(target.sources,answer.chunks);
     }
     answer=null;answerSubpoints=false;answerSubpointNumbers.clear();ambiguousAnswerNumbers.clear();
   }

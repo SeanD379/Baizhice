@@ -25,6 +25,7 @@ model Course {
   dailyTasks DailyPracticeTask[]
   materialAnnotations MaterialAnnotation[]
   materialStudyTasks MaterialStudyTask[]
+  practiceCollections PracticeCollection[]
 }
 
 model PracticeQuestionState {
@@ -161,8 +162,27 @@ model Material {
   examRecord ExamRecord?
   questionBanks OriginalQuestionBank[]
   annotations MaterialAnnotation[]
+  practiceCollections PracticeCollection[]
   @@unique([courseId, hash])
   @@index([folderId])
+}
+model PracticeCollection {
+  id String @id @default(cuid())
+  courseId String
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  sourceMaterialId String
+  sourceMaterial Material @relation(fields: [sourceMaterialId], references: [id], onDelete: Cascade)
+  sourceHash String
+  destination String
+  key String
+  name String
+  ordinal Int
+  count Int
+  content String
+  createdAt DateTime @default(now())
+  @@unique([courseId, sourceMaterialId, destination, ordinal])
+  @@unique([courseId, sourceMaterialId, destination, key])
+  @@index([courseId, destination, createdAt])
 }
 model MaterialAnnotation {
   id String @id @default(uuid())

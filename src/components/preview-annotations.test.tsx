@@ -14,11 +14,14 @@ it('moves the annotation composer by its header, keeps its position when scrolli
   vi.spyOn(HTMLElement.prototype,'offsetWidth','get').mockReturnValue(320);
   vi.spyOn(HTMLElement.prototype,'offsetHeight','get').mockReturnValue(260);
   const pending={kind:'region' as const,page:1,quote:'选区文字',prefix:'',suffix:'',rects:[{x:.1,y:.1,width:.2,height:.1}]};
-  const composer={instruction:'整理知识点',busy:'',onChange:vi.fn(),onCancel:vi.fn(),onSave:vi.fn(),onDetails:vi.fn()};
+  const composer={destination:'notebook' as const,hasQuestions:false,supplementAnswers:false,busy:'',onDestination:vi.fn(),onSupplement:vi.fn(),onCancel:vi.fn(),onSave:vi.fn(),canOrganize:true,onOrganize:vi.fn(),onDetails:vi.fn()};
   const root=createRoot(mount);
   try{
     await act(async()=>root.render(<PreviewAnnotations root={page} page={1} pending={pending} composer={composer}/>));
     const popup=document.querySelector<HTMLFormElement>('.file-annotation-composer')!,header=popup.querySelector('header')!;
+    expect([...popup.querySelectorAll<HTMLInputElement>('input[type="radio"]:disabled')].map(input=>input.value)).toEqual(['practice','mistakes']);
+    expect(popup.querySelector('[role="status"]')).toBeNull();
+    await act(async()=>popup.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());expect(composer.onOrganize).toHaveBeenCalledOnce();expect(composer.onSave).not.toHaveBeenCalled();
     const pointer=async(target:Element,type:string,x:number,y:number)=>act(async()=>{const event=new MouseEvent(type,{bubbles:true,clientX:x,clientY:y});Object.defineProperty(event,'pointerId',{value:1});target.dispatchEvent(event);});
     const position=()=>({left:parseFloat(popup.style.left),top:parseFloat(popup.style.top)}),initial=position();
     await pointer(header,'pointerdown',170,200);await pointer(header,'pointermove',270,280);
@@ -81,4 +84,28 @@ it('clips a region to the characters inside it rather than taking an intersectin
   const create=document.createRange.bind(document);
   const mock=vi.spyOn(document,'createRange').mockImplementation(()=>{const range=create();Object.defineProperty(range,'getClientRects',{value:()=>[{left:range.startOffset*10,right:range.endOffset*10,top:0,bottom:20,width:(range.endOffset-range.startOffset)*10,height:20}]});return range;});
   try {expect(previewRegionText(root,{x:1/3,y:0,width:1/3,height:1})).toBe('这一题');} finally {mock.mockRestore();}
+});
+
+
+it('draws the reference box from the actual matched text range',async()=>{
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);
+  vi.stubGlobal('ResizeObserver',class{observe(){}disconnect(){}});
+  const page=document.createElement('section'),mount=document.createElement('div');
+  page.innerHTML='<p>第 1 题</p><p>My sister goes to school.</p>';
+  document.body.append(page,mount);
+  vi.spyOn(page,'getBoundingClientRect').mockReturnValue({left:0,top:0,width:200,height:100} as DOMRect);
+  const create=document.createRange.bind(document);
+  vi.spyOn(document,'createRange').mockImplementation(()=>{
+    const range=create();
+    Object.defineProperty(range,'getClientRects',{value:()=>[{left:20,top:40,width:100,height:12}]});
+    return range;
+  });
+  const root=createRoot(mount);
+  try{
+    const anchor={kind:'text' as const,quote:'My sister goes to school.',prefix:'',suffix:'',rects:[]};
+    await act(async()=>root.render(<PreviewAnnotations root={page} page={1} paragraph focusAnchor={anchor} highlightFocus/>));
+    expect(page.querySelector('[data-reference-focus]')?.getAttribute('y')).toBe('0.4');
+    await act(async()=>root.render(<PreviewAnnotations root={page} page={1} paragraph focusAnchor={{...anchor,quote:'缺失文本'}} highlightFocus/>));
+    expect(page.querySelector('[data-reference-focus]')).toBeNull();
+  }finally{await act(async()=>root.unmount());page.remove();mount.remove();vi.restoreAllMocks();vi.unstubAllGlobals();}
 });

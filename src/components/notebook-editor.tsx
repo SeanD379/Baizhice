@@ -3,21 +3,36 @@ import { withBasePath } from '@/lib/base-path';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { Extension, Node, type Editor } from '@tiptap/core';
+import { Extension, findParentNode, mergeAttributes, Node, type Editor } from '@tiptap/core';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { BubbleMenu, type BubbleMenuProps } from '@tiptap/react/menus';
 import { closeHistory } from '@tiptap/pm/history';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { AllSelection, NodeSelection, Selection, TextSelection, type SelectionBookmark } from '@tiptap/pm/state';
 import { CellSelection, TableMap } from '@tiptap/pm/tables';
 import StarterKit from '@tiptap/starter-kit';
+import Heading from '@tiptap/extension-heading';
+import { ListItem } from '@tiptap/extension-list';
 import Image from '@tiptap/extension-image';
 import { Mathematics } from '@tiptap/extension-mathematics';
 import { createTable, TableKit } from '@tiptap/extension-table';
 import { AlignCenter, AlignLeft, AlignRight, ArrowDown, ArrowUp, Bold, Check, ChevronDown, ChevronRight, Heading2, ImagePlus, Italic, Link, List, ListOrdered, Merge, Minus, Plus, Quote, Redo2, RemoveFormatting, Sigma, Split, Strikethrough, Table2, Type, Underline, Undo2 } from 'lucide-react';
 import { Button } from './ui/button';
 import { Modal } from './ui/modal';
+import { NotebookImagePreview } from './notebook-content';
 import { bulletListStyles, notebookListStyle, notebookOriginLabel, orderedListStyles, referenceOriginLabel, type RichNode } from '@/lib/notebook';
 import { localImageBlob, retainNotebookImage } from './notebook-local-assets';
+
+const NotebookHeading = Heading.extend({
+  renderHTML({ node, HTMLAttributes }) {
+    const level = this.options.levels.includes(node.attrs.level) ? node.attrs.level : this.options.levels[0];
+    return [`h${level}`, mergeAttributes(this.options.HTMLAttributes, HTMLAttributes), ['span', { class: 'notebook-heading-text' }, 0]];
+  },
+});
+
+const NotebookListItem = ListItem.extend({
+  content: '(paragraph | heading | blockquote) block*',
+});
 
 const NotebookImage = Image.extend({
   addNodeView() { return ({ node }) => {
@@ -61,15 +76,16 @@ export function NotebookEditor({ document, onChange, onUploadingChange, historyC
   const [error, setError] = useState(''), [uploading, setUploading] = useState(false), [formula, setFormula] = useState(''), [mathOpen, setMathOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false), [formatMenuOpen, setFormatMenuOpen] = useState(false), [tableMenuOpen, setTableMenuOpen] = useState<'rows' | 'header' | null>(null), [linkOpen, setLinkOpen] = useState(false), [link, setLink] = useState('');
   const [narrowMenu, setNarrowMenu] = useState(false);
+  const [imagePreview, setImagePreview] = useState<{ src: string; alt: string } | null>(null);
   const mathTarget = useRef<{ pos: number; kind: 'inline' | 'block' } | null>(null);
   const currentEditor = useRef<Editor | null>(null);
   const target = useRef<SelectionBookmark | null>(null), imageTarget = useRef<SelectionBookmark | null>(null);
-  const visibility = useRef({ uploading, mathOpen, linkOpen, menuOpen, formatMenuOpen, tableMenuOpen }); visibility.current = { uploading, mathOpen, linkOpen, menuOpen, formatMenuOpen, tableMenuOpen };
+  const visibility = useRef({ uploading, mathOpen, linkOpen, menuOpen, formatMenuOpen, tableMenuOpen, imagePreview }); visibility.current = { uploading, mathOpen, linkOpen, menuOpen, formatMenuOpen, tableMenuOpen, imagePreview };
   const fileInput = useRef<HTMLInputElement>(null), change = useRef(onChange); change.current = onChange;
   const editor = useEditor({
     immediatelyRender: false,
     shouldRerenderOnTransaction: true,
-    extensions: [StarterKit.configure({ link: { openOnClick: false } }), ListStyle, NotebookImage.configure({ allowBase64: false }), SourceBlock, TableKit.configure({ table: { renderWrapper: true, cellMinWidth: 100 } }), Mathematics.configure({ katexOptions: { throwOnError: false, trust: false }, inlineOptions: { onClick: (node, pos) => { mathTarget.current = { pos, kind: 'inline' }; saveTarget(); setFormula(node.attrs.latex); setMathOpen(true); } }, blockOptions: { onClick: (node, pos) => { mathTarget.current = { pos, kind: 'block' }; saveTarget(); setFormula(node.attrs.latex); setMathOpen(true); } } })],
+    extensions: [StarterKit.configure({ heading: false, listItem: false, trailingNode: { notAfter: ['horizontalRule'] }, link: { openOnClick: false } }), NotebookHeading, NotebookListItem, ListStyle, NotebookImage.configure({ allowBase64: false }), SourceBlock, TableKit.configure({ table: { renderWrapper: true, cellMinWidth: 100 } }), Mathematics.configure({ katexOptions: { throwOnError: false, trust: false }, inlineOptions: { onClick: (node, pos) => { mathTarget.current = { pos, kind: 'inline' }; saveTarget(); setFormula(node.attrs.latex); setMathOpen(true); } }, blockOptions: { onClick: (node, pos) => { mathTarget.current = { pos, kind: 'block' }; saveTarget(); setFormula(node.attrs.latex); setMathOpen(true); } } })],
     content: document,
     editorProps: { attributes: { class: 'notebook-rich-input', 'aria-label': '知识点正文', role: 'textbox', 'aria-multiline': 'true' }, handlePaste: (_view, event, slice) => {
       let tooWide = false; slice.content.descendants(node => { if (node.type.name === 'table' && TableMap.get(node).width > 5) tooWide = true; });
@@ -122,6 +138,39 @@ export function NotebookEditor({ document, onChange, onUploadingChange, historyC
     transaction.setSelection(TextSelection.create(transaction.doc, from + created.nodeSize + 1));
     editor.view.dispatch(transaction.scrollIntoView()); editor.commands.focus();
   }
+  function dividerPosition(block = blockRange()) {
+    if (!editor || !block) return null;
+    const { doc, selection } = editor.state;
+    const rule = editor.schema.nodes.horizontalRule;
+    if (selection instanceof NodeSelection && selection.node.type === rule) return selection.from;
+    if (block.node.type === rule) return block.from;
+    if (doc.resolve(block.to).nodeAfter?.type === rule) return block.to;
+    if (block.node.type.name === 'paragraph' && !block.node.content.size) {
+      const previous = doc.resolve(block.from).nodeBefore;
+      if (previous?.type === rule) return block.from - previous.nodeSize;
+    }
+    return null;
+  }
+  function toggleDivider() {
+    if (!editor) return;
+    const block = blockRange();
+    if (!block) return;
+    const { state, view } = editor;
+    const existing = dividerPosition(block);
+    const transaction = state.tr;
+    if (existing !== null) {
+      const rule = state.doc.nodeAt(existing)!;
+      transaction.delete(existing, existing + rule.nodeSize);
+      transaction.setSelection(Selection.near(transaction.doc.resolve(transaction.mapping.map(existing)), -1));
+    } else {
+      const empty = block.node.type.name === 'paragraph' && !block.node.content.size;
+      const from = empty ? block.from : block.to;
+      transaction.replaceWith(from, block.to, state.schema.nodes.horizontalRule.create());
+      transaction.setSelection(NodeSelection.create(transaction.doc, from));
+    }
+    view.dispatch(transaction.scrollIntoView());
+    editor.commands.focus();
+  }
   async function upload(file: File) {
     if (!editor || uploading) return;
     imageTarget.current ??= editor.state.selection.getBookmark();
@@ -135,7 +184,7 @@ export function NotebookEditor({ document, onChange, onUploadingChange, historyC
   }
   const showBlockMenu = useCallback<NonNullable<BubbleMenuProps['shouldShow']>>(({ editor, view, state }) => {
     const current = visibility.current;
-    return !view.composing && !current.uploading && !current.mathOpen && !current.linkOpen && !current.formatMenuOpen && !current.tableMenuOpen && (current.menuOpen || editor.isFocused && (state.selection.empty || state.selection instanceof NodeSelection));
+    return !view.composing && !current.uploading && !current.mathOpen && !current.linkOpen && !current.imagePreview && !current.formatMenuOpen && !current.tableMenuOpen && (current.menuOpen || editor.isFocused && (state.selection.empty || state.selection instanceof NodeSelection));
   }, []);
   const showTextMenu = useCallback<NonNullable<BubbleMenuProps['shouldShow']>>(({ editor, view, state, from, to }) => {
     const current = visibility.current;
@@ -158,7 +207,9 @@ export function NotebookEditor({ document, onChange, onUploadingChange, historyC
   }, []);
   const blockAnchor = useCallback(() => {
     if (!editor) return null;
-    const block = blockRange(), dom = block && editor.view.nodeDOM(block.from);
+    const { $from } = editor.state.selection;
+    const from = $from.depth && $from.parent.isTextblock ? $from.before() : blockRange()?.from;
+    const dom = from === undefined ? null : editor.view.nodeDOM(from);
     if (!(dom instanceof HTMLElement)) return null;
     return { getBoundingClientRect: () => { const rect = dom.getBoundingClientRect(); return new DOMRect(editor.view.dom.getBoundingClientRect().left, rect.top, 0, 32); } };
   }, [editor]);
@@ -186,17 +237,27 @@ export function NotebookEditor({ document, onChange, onUploadingChange, historyC
   function setParagraphType(level: 0 | 1 | 2 | 3) {
     if (!editor) return;
     const chain = editor.chain().focus();
-    if (editor.isActive('bulletList')) chain.toggleBulletList();
-    if (editor.isActive('orderedList')) chain.toggleOrderedList();
-    if (editor.isActive('blockquote')) chain.toggleBlockquote();
     if (level) chain.setHeading({ level }); else chain.setParagraph();
     chain.run();
   }
   function setListStyle(type: 'bulletList' | 'orderedList', style: string) {
     if (!editor) return;
     const chain = editor.chain().focus();
-    if (!editor.isActive(type)) { if (type === 'bulletList') chain.toggleBulletList(); else chain.toggleOrderedList(); }
-    chain.updateAttributes(type, { listStyleType: style }).run();
+    const { doc, selection } = editor.state;
+    const isList = (node: ProseMirrorNode) => node.type.name === 'bulletList' || node.type.name === 'orderedList';
+    const onlyNode = doc.childCount === 1 ? doc.firstChild : null;
+    const list = selection instanceof AllSelection && onlyNode && isList(onlyNode)
+      ? { node: onlyNode, pos: 0 }
+      : findParentNode(isList)(selection);
+    if (list && (selection instanceof AllSelection || selection.to < list.pos + list.node.nodeSize)) {
+      const attrs = list.node.type.name === type ? list.node.attrs : {};
+      chain.command(({ tr }) => {
+        tr.setNodeMarkup(list.pos, editor.schema.nodes[type], { ...attrs, listStyleType: style });
+        return true;
+      }).run();
+    } else {
+      chain.toggleList(type, 'listItem', true, { listStyleType: style }).run();
+    }
   }
   function currentTable() {
     if (!editor) return null;
@@ -210,14 +271,18 @@ export function NotebookEditor({ document, onChange, onUploadingChange, historyC
   const paragraphItems = ([0, 1, 2, 3] as const).map(level => <DropdownMenu.Item key={level} aria-label={['正文', '一级标题', '二级标题', '三级标题'][level]} onSelect={() => { restoreTarget(); setParagraphType(level); }}><span className="notebook-style-preview">{level ? `H${level}` : 'T'}</span>{['正文', '一级标题', '二级标题', '三级标题'][level]}{editor.isActive(level ? 'heading' : 'paragraph', level ? { level } : {}) && <Check size={14} className="notebook-menu-check"/>}</DropdownMenu.Item>);
   const submenus = [
     { label: '标题', icon: Heading2, content: paragraphItems.slice(1) },
-    ...([{ label: '列表', icon: List, type: 'bulletList', styles: bulletListStyles, labels: ['实心圆', '空心圆', '方块'], previews: ['●', '○', '▪'] }, { label: '编号', icon: ListOrdered, type: 'orderedList', styles: orderedListStyles, labels: ['数字', '字母', '罗马数字'], previews: ['1.', 'a.', 'i.'] }] as const).map(({ label, icon, type, styles, labels, previews }) => ({ label, icon, content: styles.map((style, index) => <DropdownMenu.Item key={style} aria-label={labels[index]} onSelect={() => { restoreTarget(); setListStyle(type, style); }}><span className="notebook-style-preview">{previews[index]}</span>{labels[index]}{editor.isActive(type) && notebookListStyle({ type, attrs: editor.getAttributes(type) }) === style && <Check size={14} className="notebook-menu-check"/>}</DropdownMenu.Item>) })),
+    ...([{ label: '列表', icon: List, type: 'bulletList', styles: bulletListStyles, labels: ['实心圆', '空心圆', '方块'], previews: ['●', '○', '▪'] }, { label: '编号', icon: ListOrdered, type: 'orderedList', styles: orderedListStyles, labels: ['数字', '字母', '罗马数字'], previews: ['1.', 'a.', 'i.'] }] as const).map(({ label, icon, type, styles, labels, previews }) => ({ label, icon, content: <>{styles.map((style, index) => <DropdownMenu.Item key={style} aria-label={labels[index]} onSelect={() => { restoreTarget(); setListStyle(type, style); }}><span className="notebook-style-preview">{previews[index]}</span>{labels[index]}{editor.isActive(type) && notebookListStyle({ type, attrs: editor.getAttributes(type) }) === style && <Check size={14} className="notebook-menu-check"/>}</DropdownMenu.Item>)}
+      {editor.isActive(type) && <DropdownMenu.Item onSelect={() => { restoreTarget(); editor.chain().focus().liftListItem('listItem').run(); }}><Minus size={14}/>取消{label}</DropdownMenu.Item>}
+    </> })),
   ];
-  function closeMenuFocus(event: Event) { event.preventDefault(); if (!visibility.current.mathOpen && !visibility.current.linkOpen) editor?.commands.focus(); }
+  function closeMenuFocus(event: Event) { event.preventDefault(); if (!visibility.current.mathOpen && !visibility.current.linkOpen && !visibility.current.imagePreview) editor?.commands.focus(); }
+  const selection = editor.state.selection;
+  const selectedImage = selection instanceof NodeSelection && selection.node.type.name === 'image' ? editor.view.nodeDOM(selection.from) : null;
   const inserts = [
     { label: '引用', icon: Quote, action: () => editor.chain().focus().toggleBlockquote().run() },
     { label: '图片', icon: ImagePlus, action: () => { imageTarget.current = editor.state.selection.getBookmark(); fileInput.current?.click(); } },
     { label: '公式', icon: Sigma, action: () => { mathTarget.current = null; setFormula(''); setMathOpen(true); } },
-    { label: '分隔线', icon: Minus, action: () => insertBlock({ type: 'horizontalRule' }) },
+    { label: dividerPosition() === null ? '分隔线' : '取消分隔线', icon: Minus, action: toggleDivider },
     { label: '上移段落', icon: ArrowUp, action: () => moveBlock(-1) },
     { label: '下移段落', icon: ArrowDown, action: () => moveBlock(1) },
   ];
@@ -245,6 +310,7 @@ export function NotebookEditor({ document, onChange, onUploadingChange, historyC
           <DropdownMenu.Item onSelect={() => { restoreTarget(); setParagraphType(0); }}><Type size={16}/>正文</DropdownMenu.Item>
           {submenus.map(({ label, icon: Icon, content }) => <DropdownMenu.Sub key={label}><DropdownMenu.SubTrigger><Icon size={16}/>{label}<ChevronRight size={14} className="notebook-menu-check"/></DropdownMenu.SubTrigger><DropdownMenu.Portal container={editor.view.dom.parentElement}><DropdownMenu.SubContent className="notebook-insert-menu" sideOffset={narrowMenu ? -204 : 4} collisionPadding={12}>{content}</DropdownMenu.SubContent></DropdownMenu.Portal></DropdownMenu.Sub>)}
           {inserts.slice(0, 3).map(({ label, icon: Icon, action }) => <DropdownMenu.Item key={label} disabled={uploading} onSelect={() => { restoreTarget(); action(); }}><Icon size={16}/>{label}</DropdownMenu.Item>)}
+          {selectedImage instanceof HTMLImageElement && selectedImage.src && <DropdownMenu.Item onSelect={() => setImagePreview({ src: selectedImage.src, alt: selectedImage.alt })}><ImagePlus size={16}/>查看大图</DropdownMenu.Item>}
           <DropdownMenu.Sub><DropdownMenu.SubTrigger><Table2 size={16}/>表格<ChevronRight size={14} className="notebook-menu-check"/></DropdownMenu.SubTrigger><DropdownMenu.Portal container={editor.view.dom.parentElement}><DropdownMenu.SubContent className="notebook-insert-menu notebook-table-size-menu" sideOffset={narrowMenu ? -204 : 4} collisionPadding={12}><TableSizePicker onInsert={(rows, columns) => { restoreTarget(); insertBlock(createTable(editor.schema, rows, columns, true).toJSON() as RichNode); }}/></DropdownMenu.SubContent></DropdownMenu.Portal></DropdownMenu.Sub>
           {inserts.slice(3).map(({ label, icon: Icon, action }) => <DropdownMenu.Item key={label} disabled={uploading} onSelect={() => { restoreTarget(); action(); }}><Icon size={16}/>{label}</DropdownMenu.Item>)}
         </DropdownMenu.Content></DropdownMenu.Portal>
@@ -264,6 +330,8 @@ export function NotebookEditor({ document, onChange, onUploadingChange, historyC
     <input ref={fileInput} hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={event => { const file = event.target.files?.[0]; if (file) void upload(file); event.target.value = ''; }}/>
     {error && !linkOpen && <p role="alert" className="modal-error">{error}</p>}{uploading && <p role="status">正在保留图片，请稍候…</p>}
     <EditorContent editor={editor}/>
+    {imagePreview && <NotebookImagePreview {...imagePreview} onClose={() => setImagePreview(null)}
+      onCloseAutoFocus={event => { event.preventDefault(); restoreTarget(); }}/>}
     <Modal open={mathOpen} onOpenChange={open => { setMathOpen(open); if (!open) restoreTarget(); }} title="编辑公式" description="输入公式表达式，确认后显示在正文中。">
       <label className="notebook-form-label">LaTeX 公式<input value={formula} onChange={event => setFormula(event.target.value)} placeholder="例如：P(B|A)=\frac{P(A\cap B)}{P(A)}"/></label>
       <div className="modal-footer"><Button onClick={() => { setMathOpen(false); restoreTarget(); }}>取消</Button><Button variant="primary" disabled={!formula.trim()} onClick={() => { restoreTarget(); const location = mathTarget.current; if (location?.kind === 'block') editor.chain().focus().updateBlockMath({ pos: location.pos, latex: formula }).run(); else if (location) editor.chain().focus().updateInlineMath({ pos: location.pos, latex: formula }).run(); else editor.chain().focus().insertInlineMath({ latex: formula }).run(); setMathOpen(false); }}>确认公式</Button></div>

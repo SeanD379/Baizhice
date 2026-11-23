@@ -14,7 +14,7 @@ const PdfPreview = dynamic(() => import('./pdf-preview'), { ssr: false, loading:
 const WordPreview = dynamic(() => import('./word-preview'), { ssr: false, loading: () => <div className="preview-loading" role="status"><LoaderCircle className="spin" size={20}/>正在载入 Word 预览</div> });
 
 function TextPreview({ url, studyAnnotations }: { url: string; studyAnnotations?: PreviewAnnotationProps }) {
-  const [annotationRoot, setAnnotationRoot] = useState<HTMLPreElement | null>(null);
+  const [annotationRoot, setAnnotationRoot] = useState<HTMLDivElement | null>(null);
   const [text, setText] = useState<string | null>(null), [error, setError] = useState(''), [retry, setRetry] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
@@ -26,7 +26,10 @@ function TextPreview({ url, studyAnnotations }: { url: string; studyAnnotations?
     }).catch(cause => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '原文件暂时无法读取。'); });
     return () => controller.abort();
   }, [url, retry]);
-  return error ? <div className="preview-error"><p>{error}</p><Button onClick={() => setRetry(value => value + 1)}>重试</Button></div> : text === null ? <div className="preview-loading" role="status"><LoaderCircle className="spin" size={20}/>正在打开原文件</div> : <><pre ref={setAnnotationRoot} className="original-text-preview">{text}</pre>{studyAnnotations && <PreviewAnnotations {...studyAnnotations} root={annotationRoot} page={1} paragraph/>}</>;
+  return error ? <div className="preview-error"><p>{error}</p><Button onClick={() => setRetry(value => value + 1)}>重试</Button></div> : text === null ? <div className="preview-loading" role="status"><LoaderCircle className="spin" size={20}/>正在打开原文件</div> : <div ref={setAnnotationRoot} className="original-text-preview">
+    <pre>{text}</pre>
+    {studyAnnotations && <PreviewAnnotations {...studyAnnotations} root={annotationRoot} page={1} paragraph/>}
+  </div>;
 }
 
 export function OriginalFilePreview({ material, initialPage = 1, landmarks, studyAnnotations }: { material: Material; initialPage?: number; landmarks?: ReadingLandmark[]; studyAnnotations?: PreviewAnnotationProps }) {

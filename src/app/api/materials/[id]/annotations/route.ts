@@ -3,10 +3,10 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requirePrivateAccess } from '@/lib/private-access';
 import { checkOrigin, errorResponse } from '@/lib/server';
-import { annotationAnchorSchema } from '@/lib/material-study';
+import { annotationAnchorSchema, annotationDestinationSchema } from '@/lib/material-study';
 import { annotationMaterial,deleteMaterialAnnotation,listMaterialAnnotations,readAnnotationImage,recognizeAnnotationImage,saveMaterialAnnotation } from '@/lib/material-annotation-store';
 export const runtime='nodejs';
-const fields={anchor:annotationAnchorSchema,instruction:z.string().trim().min(1).max(2000),confirmedText:z.boolean(),image:z.string().max(4500000).optional()};
+const fields={anchor:annotationAnchorSchema,instruction:z.string().trim().min(1).max(2000),confirmedText:z.boolean(),destination:annotationDestinationSchema.optional(),supplementAnswers:z.boolean().optional(),image:z.string().max(4500000).optional()};
 async function handleGET(request:Request,{params}:{params:Promise<{id:string}>}) {
   const denied=await requirePrivateAccess(request);if(denied)return denied;
   try {checkOrigin(request);const {id}=await params,material=await annotationMaterial(id),image=new URL(request.url).searchParams.get('image');if(image)return new Response(new Uint8Array(await readAnnotationImage(id,image)),{headers:{'Content-Type':'image/png','Cache-Control':'private, no-store'}});return NextResponse.json({annotations:await listMaterialAnnotations(material.courseId,id),sourceHash:material.hash},{headers:{'Cache-Control':'no-store'}});}

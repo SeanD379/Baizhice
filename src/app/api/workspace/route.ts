@@ -1,4 +1,5 @@
-import { withWorkspace } from '@/lib/workspace-scope';
+import { ensureGuestDemo, withWorkspace } from '@/lib/workspace-scope';
+import { workspaceContext } from '@/lib/workspace-context';
 import { requirePrivateAccess } from '@/lib/private-access';
 import { privateCloudEnabled } from '@/lib/auth';
 import { NextResponse } from 'next/server';
@@ -6,7 +7,7 @@ import { z } from 'zod';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { db, getDataDir } from '@/lib/db';
-import { extractMaterial } from '@/lib/extraction';
+import { extractMaterial, isExtracting, readExtraction } from '@/lib/extraction';
 import { checkOrigin, digest, errorResponse, publicMaterial, publicVersion, sampleBytes } from '@/lib/server';
 import { chineseDemoCourseId, chineseExamInfo, sampleInfo, type ChineseExamKey, type SampleKey } from '@/lib/content';
 
@@ -15,15 +16,31 @@ export const dynamic = 'force-dynamic';
 async function handleGET(request: Request) {
   const denied = await requirePrivateAccess(request); if (denied) return denied;
   try {
-    await db.course.upsert({ where: { id: 'probability' }, create: { id: 'probability', name: '概率论与数理统计' }, update: {} });
-    await db.course.upsert({ where: { id: chineseDemoCourseId }, create: { id: chineseDemoCourseId, name: '高中语文 · 学习之道' }, update: {} });
+    const context = workspaceContext.getStore();
+    const guest = context?.kind === 'guest';
+    if (guest) {
+      await ensureGuestDemo(context);
+    } else {
+      await db.course.upsert({ where: { id: 'probability' }, create: { id: 'probability', name: '概率论与数理统计' }, update: {} });
+      await db.course.upsert({ where: { id: chineseDemoCourseId }, create: { id: chineseDemoCourseId, name: '高中语文 · 学习之道' }, update: {} });
+    }
+    const relatedCourses = guest ? { courseId: { not: 'probability' } } : undefined;
     const [courses, materials, folders, versions] = await Promise.all([
-      db.course.findMany({ orderBy: { createdAt: 'asc' }, include: { _count: { select: { conversations: true } } } }),
-      db.material.findMany({ orderBy: { createdAt: 'asc' } }),
-      db.folder.findMany({ orderBy: { createdAt: 'asc' } }),
-      db.version.findMany({ orderBy: { createdAt: 'desc' } }),
+      db.course.findMany({ where: guest ? { id: { not: 'probability' } } : undefined, orderBy: { createdAt: 'asc' }, include: { _count: { select: { conversations: true } } } }),
+      db.material.findMany({ where: relatedCourses, orderBy: { createdAt: 'asc' } }),
+      db.folder.findMany({ where: relatedCourses, orderBy: { createdAt: 'asc' } }),
+      db.version.findMany({ where: relatedCourses, orderBy: { createdAt: 'desc' } }),
     ]);
-    return NextResponse.json({ courses: courses.map(({ _count, ...course }) => ({ ...course, conversationCount: _count.conversations })), materials: materials.map(publicMaterial), folders, versions: versions.map(publicVersion), privateCloud: privateCloudEnabled() }, { headers: { 'Cache-Control': 'private, no-store' } });
+    const includeChatSources = new URL(request.url).searchParams.get('chatSources') === '1';
+    const publicMaterials = await Promise.all(materials.map(async material => {
+      const extracting = isExtracting(material.id);
+      if (!includeChatSources || material.status !== 'ready' || extracting || material.excluded || material.conflictResolution) {
+        return { ...publicMaterial(material), extracting };
+      }
+      const extraction = await readExtraction(material.id).catch(() => null);
+      return { ...publicMaterial(material), extracting, hasExtractedText: !!extraction?.pages.some(page => page.state === 'extracted' && page.text.trim()) };
+    }));
+    return NextResponse.json({ courses: courses.map(({ _count, ...course }) => ({ ...course, conversationCount: _count.conversations })), materials: publicMaterials, folders, versions: versions.map(publicVersion), privateCloud: privateCloudEnabled() }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) { return errorResponse(error); }
 }
 const schema = z.discriminatedUnion('action', [

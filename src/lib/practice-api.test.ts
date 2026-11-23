@@ -86,6 +86,18 @@ it('archives completed answers before starting a new round without changing the 
   expect((await call({action:'save',scope:data.scope,revision:1,session:next})).status).toBe(400);expect(await db.practiceRound.count()).toBe(1);
 });
 
+it('keeps an in-progress practice snapshot when its saved answer is carried into exam mode',async()=>{
+  const generated=await generate();await call({action:'review',setId:generated.set.id});const data=await read(),id=data.questions[0].id;
+  const practice={...blankSession(),roundId:'dcbacda3-ed98-4c1a-995e-e42f88539626',ids:[id],answers:{[id]:'2'},results:{[id]:{answer:'2',correct:true}}};
+  expect((await call({action:'save',scope:data.scope,revision:0,session:practice})).ok).toBe(true);
+  const exam={...practice,roundId:'0423a4d7-6c4a-4696-9b27-3ba686787003',mode:'exam',results:{}};
+  expect((await call({action:'save',scope:data.scope,revision:1,session:exam})).ok).toBe(true);
+  expect((await read()).session).toEqual(exam);
+  const rounds=await db.practiceRound.findMany();
+  expect(rounds).toHaveLength(1);
+  expect(JSON.parse(rounds[0].content)).toEqual(practice);
+});
+
 it.each(['missing','course','id','lineage','future','section','text','hash'])('rejects invalid stored provenance before model invocation: %s',async mode=>{
   if(mode==='missing')await unlink(path.join(dataDir,'generations',`${draftId}.json`));
   if(mode==='course')await saveDraft({courseId:'foreign'});

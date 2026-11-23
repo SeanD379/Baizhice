@@ -9,6 +9,7 @@ export type OriginalQuestion = {
   sources: OriginalSource[]; topics: string[]; answer: string; answerSource: AnswerSource;
   explanation: string; criteria: string[]; warnings: string[]; origin: 'original' | 'variant';
   explanationSource?: 'ai';
+  aiAlternative?: { answer: string; explanation: string };
   media?: { url: string; label: string }[];
   answerRefs?: Reference[];
   answerGeneration?: { state: 'queued' | 'running' | 'ready' | 'failed'; error?: string };
@@ -29,8 +30,8 @@ export type OriginalSessionState = {
   submitted: boolean; finished: boolean;
 };
 export type OriginalSessionData = {
-  scope: string; revision: number; context: 'knowledge' | 'paper';
+  scope: string; revision: number; context: 'knowledge' | 'paper'; collectionId?: string; solutionsWithheld?: boolean;
   questions: OriginalQuestion[]; session: OriginalSessionState;
-  rounds: { id: string; createdAt: string; questions: OriginalQuestion[]; session: OriginalSessionState }[];
+  rounds: { id: string; createdAt: string; collectionId?: string; questions: OriginalQuestion[]; session: OriginalSessionState }[];
 };
 export const originalKindNames: Record<OriginalKind, string> = { single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', term: '名词解释', short: '简答题', calculation: '计算题', essay: '写作', unknown: '待确认题型' };

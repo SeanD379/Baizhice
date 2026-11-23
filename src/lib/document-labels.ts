@@ -13,7 +13,7 @@ export function referenceLocation(reference: {name:string;page:number;location?:
   return reference.location === 'image' ? '原文件选定区域' : sourceLocation(reference.name, reference.page);
 }
 export function extractionLabel(method:string) {
-  return method==='pdf-text'?'PDF 文字层':method==='local-ocr'?'本机 OCR':method==='docx-text'?'Word 段落':method==='pptx-text'?'幻灯片文字':'文档文字';
+  return method==='pdf-text'?'PDF 文字层':method==='local-ocr'?'本机 OCR':method==='docx-text'?'Word 段落':method==='pptx-text'?'幻灯片文字':method==='oxr'?'SoMark OXR':'文档文字';
 }
 export function originalLinkLabel(name:string,page:number) {
   return /\.(docx|pptx|txt)$/i.test(name)?`打开原文件，对照${sourceLocation(name,page)}`:`打开${sourceLocation(name,page)}原文核对`;

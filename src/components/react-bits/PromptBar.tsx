@@ -81,7 +81,7 @@ export interface PromptBarProps {
   busy?: boolean;
   onSend?: (text: string, detail: PromptBarSendDetail) => void;
   onStop?: () => void;
-  onAttach?: () => string | string[] | void | Promise<string | string[] | void>;
+  onAttach?: (sourceKey: string) => string | string[] | void | Promise<string | string[] | void>;
   onDictate?: () => string | void | Promise<string | void>;
   background?: string;
   color?: string;
@@ -506,7 +506,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
     const head = token ? draft.slice(0, token.start) : draft;
     if (row.attach) {
       setDraft(head);
-      Promise.resolve(latest.current.onAttach?.()).then(files => {
+      Promise.resolve(latest.current.onAttach?.(row.key)).then(files => {
         if (!files) return;
         setAttachments(a => [...a, ...(Array.isArray(files) ? files : [files])]);
       });

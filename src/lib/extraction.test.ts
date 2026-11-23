@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 const mock=vi.hoisted(()=>({output:'',args:[] as string[]}));
@@ -12,6 +12,8 @@ import {dataDir} from './db';
 import {extractMaterial,readExtraction} from './extraction';
 const material={id:'m',mime:'text/plain',filePath:'test.txt',fixture:null};
 const part=(page:number,text:string)=>({page,text,method:'text',state:'extracted',warnings:[]});
+
+afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
 it('continues raw positions without replacing previous sources and snapshots the prior recognition record',async()=>{
   await mkdir(path.join(dataDir,'extractions'),{recursive:true});
   const previous={state:'partial',pageCount:2,sourceCount:4,durationMs:100,updatedAt:'old',pages:[part(1,'单选题'),part(2,'1.请选择。')],continuation:{startSource:1,hasMore:true,nextSource:3,reason:'result-limit'}};
@@ -29,4 +31,35 @@ it('retains an unresolved empty scan when later pages finish processing',async()
   await writeFile(path.join(dataDir,'extractions/m.json'),JSON.stringify(previous));
   mock.output=JSON.stringify({state:'complete',pageCount:1,sourceCount:2,durationMs:1,updatedAt:'new',pages:[{...part(2,'后续文字'),method:'pdf-text'}],continuation:{startSource:2,hasMore:false}});
   expect((await extractMaterial({...material,mime:'application/pdf'},{continue:true})).state).toBe('partial');
+});
+
+it('preserves the current recognition on cloud failure and snapshots it after success',async()=>{
+  vi.stubEnv('LMS_OXR_ENABLED','1');
+  const directory=path.join(dataDir,'extractions'),id='scan',filePath=path.join(dataDir,'scan.png');
+  const previous={state:'complete',pageCount:1,sourceCount:1,durationMs:1,updatedAt:'old',pages:[{...part(1,'本机文字'),method:'local-ocr'}]};
+  await mkdir(directory,{recursive:true});
+  await writeFile(path.join(directory,`${id}.json`),JSON.stringify(previous));
+  await writeFile(filePath,Uint8Array.of(1,2));
+  const scan={id,filePath,mime:'image/png',fixture:null};
+  const fetcher=vi.fn()
+    .mockRejectedValueOnce(new DOMException('timed out','TimeoutError'))
+    .mockResolvedValueOnce(Response.json({code:0,data:{metadata:{page_num:1},result:{outputs:{json:{pages:[{page_num:0,page_size:{w:100,h:200},blocks:[{idx:0,type:'Text',format:'text',content:'OXR 文字',bbox:[10,20,70,40]}]}]}}}}}));
+  vi.stubGlobal('fetch',fetcher);
+
+  await expect(extractMaterial(scan,{provider:'oxr'})).rejects.toThrow('超时');
+  expect(await readExtraction(id)).toEqual(previous);
+  expect((await extractMaterial(scan,{provider:'oxr'})).pages[0]).toMatchObject({method:'oxr',page:1,text:'OXR 文字'});
+  const history=path.join(dataDir,'extraction-history',id);
+  const [snapshot]=await readdir(history);
+  expect(JSON.parse(await readFile(path.join(history,snapshot),'utf8'))).toEqual(previous);
+});
+
+it('reuses a saved extraction when opening a newly imported file has already triggered processing', async () => {
+  const directory = path.join(dataDir, 'extractions');
+  const previous = { state: 'complete', pageCount: 1, durationMs: 1, updatedAt: 'cached', pages: [part(1, '已有原文')] };
+  await mkdir(directory, { recursive: true });
+  await writeFile(path.join(directory, 'reusable.json'), JSON.stringify(previous));
+  mock.args = [];
+  expect(await extractMaterial({ ...material, id: 'reusable' }, { reuse: true })).toEqual(previous);
+  expect(mock.args).toEqual([]);
 });

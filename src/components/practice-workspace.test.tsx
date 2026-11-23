@@ -16,6 +16,9 @@ const draft = () => ({ ...blankSession(), mode: 'exam' as const, ids: ['q'], ans
 it('withholds reference answers and optional AI feedback before whole-group submission', () => {
   const html = render(draft());
   expect(html).toContain('整组交卷并查看解析');
+  expect(html).toContain('aria-label="打开答题卡"');
+  expect(html).toContain('aria-label="更多设置"');
+  expect(html).not.toContain('verdict-pending.webp');
   expect(html).not.toContain('隐藏参考答案');
   expect(html).not.toContain('隐藏解析');
   expect(html).not.toContain('同意发送并获取 AI 反馈');
@@ -24,6 +27,9 @@ it('reveals references and self-assessment after submission with format-aware lo
   saved.value = true;
   const html = render(submitExam(draft(), [question], '2026-09-11T12:00:00Z'));
   expect(html).toContain('隐藏参考答案');
+  expect(html).toContain('verdict-pending.webp');
+  expect(html).toContain('你的作答');
+  expect(html).toContain('aria-label="分享本题"');
   expect(html).toContain('尚未覆盖要点，加入待巩固');
   expect(html).toContain('第 2 张幻灯片');
   expect(html).toContain('同意发送并获取 AI 反馈');

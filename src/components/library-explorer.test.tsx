@@ -42,6 +42,11 @@ afterEach(async () => {
   await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals();
 });
 
+it('prioritizes uploading your own files in the regular library empty state', () => {
+  const actions = [...container.querySelectorAll('.library-empty button')].map(button => button.textContent);
+  expect(actions).toEqual(['上传第一份资料']);
+});
+
 it('groups child folders under their parent and can collapse the branch', async () => {
   const names = () => [...container.querySelectorAll('.library-folder-row .library-folder-item span')].map(element => element.textContent);
   expect(names()).toEqual(['练习题', '阅读理解', '古诗文', '讲义']);

@@ -4,7 +4,7 @@ import { workspaceFetch, notifyAuthChanged, workspaceLocalStorage } from '@/lib/
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { ArrowDownToLine, ArrowLeft, ArrowRight, BookOpen, Check, CheckCheck, ChevronDown, ChevronRight, CircleAlert, ExternalLink, FileText, FolderOpen, History, LayoutDashboard, ListChecks, LoaderCircle, Menu, MessageSquare, PanelLeftClose, PanelLeftOpen, PencilLine, Plus, RotateCw, Search, ShieldCheck, Trash2, TrendingUp, Upload, X } from 'lucide-react';
+import { AlignLeft, ArrowDownToLine, ArrowLeft, ArrowRight, BookOpen, Check, CheckCheck, ChevronDown, ChevronRight, ChevronsUpDown, CircleAlert, ExternalLink, FileSearch, FileText, FolderOpen, History, LayoutDashboard, ListChecks, LoaderCircle, Menu, MessageSquare, PanelLeftClose, PanelLeftOpen, PencilLine, Plus, RotateCw, Search, ShieldCheck, Trash2, TrendingUp, Upload, X } from 'lucide-react';
 import { Button } from './ui/button';
 import { ProfileMenu, SettingsPanel } from './user-settings';
 import { useUserPreferences } from './user-preferences';
@@ -27,7 +27,7 @@ import { PracticeHub, PracticeHubProvider, practiceTitles } from './practice-hub
 import { PracticeActivityPage } from './practice-activity';
 import { PracticeStudyProvider } from './practice-study-context';
 import { parsePracticeLocation, practiceLocation, type PracticeLocation, type PracticeBackAction } from '@/lib/practice-hub';
-import { NotebookProvider } from './notebook-context';
+import { NotebookProvider, type NotebookDestination } from './notebook-context';
 import { useNotebookStore } from './use-notebook';
 import { contentOriginLabel, markdownDocument, referenceOriginLabel, richMarkdown } from '@/lib/notebook';
 import { chineseDemoCourseId, chineseExamInfo, generateSections, mathSampleKeys, sampleInfo, topicsForCourse } from '@/lib/content';
@@ -99,15 +99,31 @@ function CourseCover({ title, seed }: { title: string; seed: string }) {
   }, [seed, title]);
   return <canvas ref={canvasRef} className="course-book-cover" width={180} height={242} role="img" aria-label={`${title}封面`}/>;
 }
-function ReviewSourcePicker({ materials, selectedIds, purpose, onSelect, onContinue, onLibrary, onExam }: { materials: Material[]; selectedIds: string[]; purpose: '复习' | '练习'; onSelect: (ids: string[]) => void; onContinue: () => void; onLibrary: () => void; onExam: () => void }) {
+function ReviewSourcePicker({ materials, selectedIds, onSelect, onContinue, onLibrary, onExam }: { materials: Material[]; selectedIds: string[]; onSelect: (ids: string[]) => void; onContinue: () => void; onLibrary: () => void; onExam: () => void }) {
   const notes = materials.filter(material => material.chapter !== '历年套卷' && !material.fixture);
   const usable = (material: Material) => !material.excluded && !material.conflictResolution && (material.status === 'extracted' || material.status === 'ready');
-  const selectedCount = notes.filter(material => usable(material) && selectedIds.includes(material.id)).length;
+  const selected = notes.filter(material => usable(material) && selectedIds.includes(material.id));
   const examCount = materials.filter(material => material.chapter === '历年套卷').length;
-  return <section className="review-source-picker" aria-label={`选择资料进行${purpose}`}>
-    <div className="review-source-heading"><div><h2>选择我的资料</h2><p>{purpose === '练习' ? '先选资料整理知识点，核对内容与出处后再生成练习题。' : '选好资料后，再挑页码并核对识别文字。'}</p></div><span>已选 {selectedCount} 份</span></div>
-    {notes.length ? <div className="review-source-list">{notes.map(material => <label key={material.id} className={!usable(material) ? 'is-unavailable' : ''}><input type="checkbox" checked={selectedIds.includes(material.id) && usable(material)} disabled={!usable(material)} onChange={event => onSelect(event.target.checked ? [...selectedIds, material.id] : selectedIds.filter(id => id !== material.id))}/><FileText size={17}/><span>{material.name}</span>{!usable(material) && <small>{material.excluded ? '已排除' : material.status === 'stored' ? '待提取文字' : '暂不可用'}</small>}</label>)}</div> : <p className="review-source-empty">这门课还没有可选的讲义或笔记。上传资料并提取文字后，就能在这里选择。</p>}
-    <div className="review-source-footer"><Button variant="primary" disabled={!selectedCount} onClick={onContinue}>核对所选资料<ArrowRight size={16}/></Button><Button variant="ghost" onClick={onLibrary}>查看我的资料</Button>{examCount > 0 && <button type="button" className="review-source-exam" onClick={onExam}>{examCount} 份套卷可到「套卷练习」按原题作答</button>}</div>
+  return <section className="review-source-picker" aria-label="选择资料进行练习">
+    <div className="hub-source-files">
+      <div className="review-source-heading"><div><h3>选择我的资料</h3><p>先选资料整理知识点，核对内容与出处后再生成练习题。</p></div><Button variant="ghost" size="sm" onClick={onLibrary}>查看我的资料<ArrowRight size={14}/></Button></div>
+      {notes.length ? <div className="review-source-list">{notes.map(material => {
+        const available = usable(material);
+        const state = available ? '可核对' : material.excluded ? '已排除' : material.extracting ? '正在提取' : material.status === 'stored' ? '待提取文字' : '暂不可用';
+        return <label key={material.id} className={available ? '' : 'is-unavailable'}>
+          <input type="checkbox" aria-label={material.name} checked={available && selectedIds.includes(material.id)} disabled={!available} onChange={event => onSelect(event.target.checked ? [...selectedIds, material.id] : selectedIds.filter(id => id !== material.id))}/>
+          <span className="hub-source-icon"><FileText size={18} aria-hidden="true"/></span><span className="hub-source-file-name"><strong>{material.name}</strong><small>{documentLabel(material.mime)} · {sizeLabel(material.size)}</small></span>
+          <span className="hub-source-file-status" data-available={available}>{state}</span>
+        </label>;
+      })}</div> : <p className="review-source-empty">上传资料并提取文字后，就能在这里选择。</p>}
+      {examCount > 0 && <button type="button" className="review-source-exam" onClick={onExam}>{examCount} 份套卷可到「套卷练习」按原题作答<ArrowRight size={13}/></button>}
+    </div>
+    <div className="hub-source-selection">
+      <h3>本次核对</h3>
+      <p role="status" className="hub-source-count">已选 <strong>{selected.length}</strong> 份</p>
+      {selected.length ? <ul>{selected.map(material => <li key={material.id}>{material.name}</li>)}</ul> : <p className="hub-source-hint">勾选资料，下一步可挑选页码并核对原文。</p>}
+      <Button variant="primary" disabled={!selected.length} onClick={onContinue}>核对所选资料<ArrowRight size={16}/></Button>
+    </div>
   </section>;
 }
 async function api<T>(url: string, body?: unknown, method = 'POST'): Promise<T> {
@@ -126,20 +142,27 @@ export default function Workbench({ accountEmail = null }: { accountEmail?: stri
   const [courseId, setCourseId] = useState(chineseDemoCourseId), [view, setView] = useState<View>('home');
   const [practiceRoute, setPracticeRoute] = useState<PracticeLocation>({ section: 'overview', activity: null });
   const practiceSection = practiceRoute.section;
+  const practiceLibraryOrigin = useRef<Panel | null>(null);
   const practiceLeave = useRef<(() => Promise<boolean>) | null>(null);
   const registerPracticeLeave = useCallback((flush: (() => Promise<boolean>) | null) => { practiceLeave.current = flush; }, []);
   const [practiceBackAction,setPracticeBackAction]=useState<PracticeBackAction|null>(null);
   const registerPracticeBackAction=useCallback((action:PracticeBackAction|null)=>setPracticeBackAction(action),[]);
   const navigationFlush = useRef<() => Promise<boolean>>(async () => true), currentUrl = useRef('');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [desktopLibrary, setDesktopLibrary] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false), [historyQuery, setHistoryQuery] = useState('');
   const [initialLoading, setInitialLoading] = useState(true), [error, setError] = useState(''), [toast, setToast] = useState(''), [busy, setBusy] = useState('');
+  const [notebookDestination, setNotebookDestination] = useState<NotebookDestination | null>(null);
   const notebook = useNotebookStore(courseId, !initialLoading);
   const [panel, setPanel] = useState<Panel | null>(null), [mobileMenu, setMobileMenu] = useState(false);
-  const [uploadOpen, setUploadOpen] = useState(false), [uploadTab, setUploadTab] = useState<'files' | 'samples'>('files'), [jobs, setJobs] = useState<UploadJob[]>([]), [dragging, setDragging] = useState(false);
+  const materialReader = useRef<HTMLElement>(null);
+  const [extractionMaterialId, setExtractionMaterialId] = useState<string | null>(null);
+  const [uploadOpen, setUploadOpen] = useState(false), [uploadTab, setUploadTab] = useState<'files' | 'paste' | 'samples'>('files'), [jobs, setJobs] = useState<UploadJob[]>([]), [dragging, setDragging] = useState(false);
   const [inbox, setInbox] = useState<InboxItem[]>([]), [inboxErrors, setInboxErrors] = useState<Record<string, string>>({});
-  const [importResults, setImportResults] = useState<{ name: string; message: string }[]>([]);
+  const importExtractionQueue = useRef(Promise.resolve());
+  const [importResults, setImportResults] = useState<{ material: Material; message: string; duplicate: boolean }[]>([]);
+  const [defaultImportCourse, setDefaultImportCourse] = useState('');
+  const uploadTrigger = useRef<HTMLElement | null>(null);
   const [generationOpen, setGenerationOpen] = useState(false);
   const [reviewSourceIds, setReviewSourceIds] = useState<string[]>([]), [generationMaterialIds, setGenerationMaterialIds] = useState<string[] | null>(null), [generationFromPractice, setGenerationFromPractice] = useState(false);
   const [rangeOpen, setRangeOpen] = useState(false), [selected, setSelected] = useState<string[]>([]), [topics, setTopics] = useState<string[]>([]);
@@ -186,7 +209,11 @@ export default function Workbench({ accountEmail = null }: { accountEmail?: stri
       const next = new URLSearchParams(window.location.search), nextView = next.get('view');
       setView(nextView === 'exam' ? 'practice' : nextView && nextView in viewNames ? nextView as View : 'home');
       setPracticeRoute(parsePracticeLocation(next)); if (next.get('course')) setCourseId(next.get('course')!);
-      setActiveConversationId(next.get('chat')); setPanel(null); setMobileMenu(false); currentUrl.current = window.location.pathname + window.location.search;
+      const origin = practiceLibraryOrigin.current;
+      setActiveConversationId(next.get('chat'));
+      setPanel(nextView === 'library' && origin?.material.courseId === next.get('course') ? origin : null);
+      setNotebookDestination(null);
+      setMobileMenu(false); currentUrl.current = window.location.pathname + window.location.search;
       main.current?.focus({ preventScroll: true });
     };
     window.addEventListener('popstate', pop); return () => window.removeEventListener('popstate', pop);
@@ -195,8 +222,8 @@ export default function Workbench({ accountEmail = null }: { accountEmail?: stri
     try {
       const saved = workspaceLocalStorage.getItem(sidebarPreferenceKey);
       if (saved === 'true' || saved === 'false') setSidebarCollapsed(saved === 'true');
-      else setSidebarCollapsed(true);
-    } catch { setSidebarCollapsed(true); }
+      else setSidebarCollapsed(false);
+    } catch { setSidebarCollapsed(false); }
   }, []);
   useEffect(() => { setHistoryOpen(false); setHistoryQuery(''); }, [courseId]);
   useEffect(() => {
@@ -232,13 +259,13 @@ export default function Workbench({ accountEmail = null }: { accountEmail?: stri
     if (notebook.data && !await notebook.flush()) { setError('笔记尚未保存，请重试保存后再离开。'); return false; }
     return true;
   }
-  async function login() {
+  async function login(openProfile = true) {
     if (pendingChat.current && !window.confirm('当前有未发送的对话、附件或尚未完成的对话。前往登录会清空这些内容，是否继续？')) return;
     if (!await flushNavigation()) throw new Error('当前内容尚未保存，请保存后再登录。');
     const target = new URL(window.location.href);
     target.searchParams.set('course', courseId); target.searchParams.set('view', view);
     if (view === 'home' && activeConversationId) target.searchParams.set('chat', activeConversationId);
-    target.searchParams.set('settings', 'profile');
+    if (openProfile) target.searchParams.set('settings', 'profile');
     location.assign(withBasePath(`/login?${new URLSearchParams({ next: target.pathname + target.search + target.hash })}`));
   }
   navigationFlush.current = flushNavigation;
@@ -250,13 +277,25 @@ export default function Workbench({ accountEmail = null }: { accountEmail?: stri
     const params = new URLSearchParams({ course: id, view: normalized }); if (activeConversationId && normalized === 'home' && !newConversation) params.set('chat', activeConversationId);
     const url = normalized === 'practice' ? practiceLocation(id, route) : withBasePath('/?' + params.toString());
     window.history.pushState(null, '', url); currentUrl.current = url;
-    setPracticeRoute(route); setView(normalized); setCourseId(id); setPanel(null); setMobileMenu(false); setHistoryOpen(false); setUpdateChosen([]); if (main.current) main.current.scrollTop = 0; main.current?.focus({preventScroll:true});
+    practiceLibraryOrigin.current = null; setNotebookDestination(null); setPracticeRoute(route); setView(normalized); setCourseId(id); setPanel(null); setMobileMenu(false); setHistoryOpen(false); setUpdateChosen([]); if (main.current) main.current.scrollTop = 0; main.current?.focus({preventScroll:true});
     return true;
   }
-  async function openPracticeLocation(route: PracticeLocation) {
+  async function openNotebookDestination(target: NotebookDestination) {
+    if (!await navigate('outline')) return false;
+    setNotebookDestination(target);
+    return true;
+  }
+  async function openPracticeLocation(route: PracticeLocation, libraryOrigin?: Panel) {
     if (!await flushNavigation()) return;
+    if (libraryOrigin) practiceLibraryOrigin.current = libraryOrigin;
     const url = practiceLocation(courseId, route); window.history.pushState(null, '', url); currentUrl.current = url;
     setView('practice'); setPracticeRoute(route); setPanel(null); setError(''); if (main.current) main.current.scrollTop = 0; main.current?.focus({preventScroll:true});
+  }
+  async function returnToPracticeMaterial() {
+    const origin = practiceLibraryOrigin.current;
+    if (!origin) return;
+    const current = materials.find(item => item.id === origin.material.id);
+    if (await navigate('library') && current) setPanel({ ...origin, material: current });
   }
   function choosePracticeSection(section: PracticeSection) { void openPracticeLocation({ section, activity: null }); }
   function toggleSidebar() {
@@ -308,13 +347,21 @@ export default function Workbench({ accountEmail = null }: { accountEmail?: stri
     if (busy) return; setBusy(label); setError('');
     try { await action(); } catch (e) { setError(e instanceof Error ? e.message : '操作失败，请重试。'); } finally { setBusy(''); }
   }
-  function openUpload(tab: 'files' | 'samples') { setUploadTab(tab); setUploadOpen(true); if (tab === 'files') { setImportResults([]); void reloadInbox(); } }
+  const importCourse = inbox.length === 1 ? workspace.courses.find(item => item.id === inbox[0].courseId) : undefined;
+  const importLabel = inbox.length > 1 ? `导入 ${inbox.length} 份资料` : importCourse ? `导入到${importCourse.name}` : '导入资料';
+
+  const importDestination = inbox.length
+    ? (inbox.every(item => item.courseId === inbox[0].courseId) ? inbox[0].courseId ?? '' : '')
+    : defaultImportCourse;
+  const visibleImportDestination = workspace.courses.some(item => item.id === importDestination) ? importDestination : '';
+  function openUpload(tab: 'files' | 'samples') { uploadTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setDefaultImportCourse(courseId); setUploadTab(tab); setUploadOpen(true); if (tab === 'files') { setImportResults([]); void reloadInbox(); } }
   async function reloadInbox() { try { setInbox(await api<InboxItem[]>('/api/import-inbox')); } catch (e) { setError(e instanceof Error ? e.message : '收件箱暂时无法读取。'); } }
   async function importSamples(group: 'core' | 'supplement') {
     await run('导入样例', async () => { const result = await api<{ message: string }>('/api/workspace', { action: 'import-samples', courseId, group }); await reload(); setToast(result.message); setUploadOpen(false); if(group==='core') navigate('home'); });
   }
   function queueFiles(files: FileList | File[]) {
     const selected = Array.from(files);
+    if (!selected.length || busy) return;
     void run('暂存资料', async () => {
       setJobs(prev => [...prev, ...selected.map(file => ({ file, state: 'waiting' as const, message: '' }))]);
       for (const file of selected) {
@@ -322,7 +369,7 @@ export default function Workbench({ accountEmail = null }: { accountEmail?: stri
         update({ state: 'saving', message: '正在存入收件箱' });
         try {
           if (!file.size || file.size > 100 * 1024 * 1024) throw new Error('文件为空或超过 100 MB，请重新选择。');
-          const form = new FormData(); form.append('courseId', courseId); form.append('file', file);
+          const form = new FormData(); form.append('courseId', visibleImportDestination || defaultImportCourse || courseId); form.append('file', file);
           await api<InboxItem>('/api/import-inbox', form);
           setJobs(prev => prev.filter(job => job.file !== file));
         } catch (e) { update({ state: 'error', message: e instanceof Error ? e.message : '暂存失败，请重试。' }); }
@@ -334,34 +381,62 @@ export default function Workbench({ accountEmail = null }: { accountEmail?: stri
     await run('保存课程归属', async () => { const item = await api<InboxItem>(`/api/import-inbox/${id}`, { courseId: targetCourseId }, 'PATCH'); setInbox(prev => prev.map(current => current.id === id ? item : current)); });
   }
   async function assignAllInbox(targetCourseId: string) {
+    setDefaultImportCourse(targetCourseId);
+    if (!inbox.length) return;
     await run('保存课程归属', async () => {
-      for (const item of inbox) if (item.courseId !== targetCourseId) await api<InboxItem>(`/api/import-inbox/${item.id}`, { courseId: targetCourseId }, 'PATCH');
-      await reloadInbox();
+      try {
+        for (const item of inbox) if (item.courseId !== targetCourseId) await api<InboxItem>(`/api/import-inbox/${item.id}`, { courseId: targetCourseId }, 'PATCH');
+      } finally { await reloadInbox(); }
     });
   }
   async function discardInbox(id: string) {
     await run('移除暂存文件', async () => { await api(`/api/import-inbox/${id}`, {}, 'DELETE'); setInbox(prev => prev.filter(item => item.id !== id)); });
   }
+  function extractImportedMaterial(material: Material) {
+    importExtractionQueue.current = importExtractionQueue.current.then(async () => {
+      let hasText = false;
+      let message = '已加入资料，文字提取未完成';
+      try {
+        const { result } = await api<{ result: Extraction }>(`/api/materials/${encodeURIComponent(material.id)}/extraction`, { reuse: true });
+        hasText = !!result?.pages.some(page => page.state === 'extracted' && page.text.trim());
+        if (hasText && result.state === 'complete') message = '已加入资料，文字已提取';
+      } catch { /* The original file remains available, with a retry in the reader. */ }
+      const finish = (item: Material): Material => item.id === material.id
+        ? { ...item, extracting: false, ...(hasText ? { status: 'extracted', hasExtractedText: true } : {}) }
+        : item;
+      setWorkspace(previous => ({ ...previous, materials: previous.materials.map(finish) }));
+      setPanel(previous => previous?.material.id === material.id ? { ...previous, material: finish(previous.material) } : previous);
+      setImportResults(previous => previous.map(entry => entry.material.id === material.id && !entry.duplicate
+        ? { ...entry, material: finish(entry.material), message } : entry));
+    });
+  }
   async function uploadFiles() {
     await run('导入资料', async () => {
-      setImportResults([]);
       for (const item of inbox) {
         setInboxErrors(prev => ({ ...prev, [item.id]: '正在导入' }));
         try {
           const result = await api<{ duplicate: boolean; material: Material }>(`/api/import-inbox/${item.id}`, {});
+          const extracting = !result.duplicate && !result.material.fixture;
+          const material = extracting ? { ...result.material, extracting: true } : result.material;
+          const message = result.duplicate ? '课程中已有这份资料' : extracting ? '已加入资料，正在提取文字' : '已加入课程资料';
+          setWorkspace(previous => previous.materials.some(item => item.id === material.id)
+            ? previous : { ...previous, materials: [...previous.materials, material] });
           setInbox(prev => prev.filter(current => current.id !== item.id));
-          let message = result.duplicate ? '课程中已有相同文件，未重复保存' : '已加入课程资料';
-          if (!result.duplicate && !result.material.fixture) {
-            setInboxErrors(prev => ({ ...prev, [item.id]: '正在本机提取文字' }));
-            try { await api<{result:Extraction}>(`/api/materials/${result.material.id}/extraction`, {}); }
-            catch { message = '已加入课程资料，文字识别未完成；可在资料详情重试'; }
-          }
-          setImportResults(prev => [...prev, { name: item.name, message }]);
+          setImportResults(prev => [...prev.filter(entry => entry.material.id !== material.id), { material, duplicate: result.duplicate, message }]);
           setInboxErrors(prev => { const next = { ...prev }; delete next[item.id]; return next; });
+          if (extracting) extractImportedMaterial(material);
         } catch (e) { setInboxErrors(prev => ({ ...prev, [item.id]: e instanceof Error ? e.message : '导入失败，请重试。' })); }
       }
-      await reload(); await reloadInbox(); setToast('收件箱处理完成。未导入的文件仍保留，可稍后重试。');
+      await reloadInbox();
     });
+  }
+  async function openImportedMaterial(material: Material) {
+    if (view !== 'library' || courseId !== material.courseId) {
+      if (!await navigate('library', material.courseId)) return;
+    }
+    uploadTrigger.current = null;
+    setPanel({ material: workspace.materials.find(item => item.id === material.id) ?? material });
+    setUploadOpen(false);
   }
   async function toggleExclude(material: Material) {
     await run('保存选择', async () => { const next = await api<Material>(`/api/materials/${material.id}`, { excluded: !material.excluded }, 'PATCH'); await reload(); setPanel(p => p?.material.id === next.id ? { ...p, material: next } : p); setSelected(ids => ids.filter(id => id !== material.id)); setToast(next.excluded ? '已暂时移出提纲与练习的生成范围，原文件未删除或改写。' : '已重新纳入生成范围。待确认的内容仍需处理。'); });
@@ -404,19 +479,19 @@ export default function Workbench({ accountEmail = null }: { accountEmail?: stri
     const text = `# ${course?.name} · ${version.title}\n\n版本 ${version.number} · ${version.sections.some(s=>s.generation)?'含 AI 助手 生成内容':'演示模式'}\n\n` + version.sections.map(s => `## ${s.title}\n\n${s.body}\n\n${s.generation ? `${contentOriginLabel(s.generation)}${s.edited ? ' · 个人修订' : ''}\n\n` : ''}${s.needsReview ? '注意：本段内容及引用待核对。\n\n' : ''}${referenceOriginLabel(s.generation)}：${s.refs.map(r => `${r.name} ${sourceLocation(r.name,r.page)}`).join('；')}`).join('\n\n');
     const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' })); const a = document.createElement('a'); a.href = url; a.download = `复习提纲-v${version.number}.md`; a.click(); URL.revokeObjectURL(url);
   }
-  function status(m: Material) { return m.conflictResolution === 'paused' ? '冲突暂停' : m.conflictResolution === 'accepted_reference' ? '已采纳参考结论' : m.excluded ? '已排除' : m.status === 'review' ? '待确认' : m.status === 'ready' ? '演示可用' : m.status === 'extracted' ? '文字已提取 · 待整理' : '已保存 · 待提取'; }
+  function status(m: Material) { return m.conflictResolution === 'paused' ? '冲突暂停' : m.conflictResolution === 'accepted_reference' ? '已采纳参考结论' : m.excluded ? '已排除' : m.status === 'review' ? '待确认' : m.status === 'ready' ? '演示可用' : m.extracting ? '正在提取文字' : m.status === 'extracted' ? '文字已提取 · 待整理' : '已保存 · 待提取'; }
 
   const historyConversations = chatConversations.filter(conversation => conversation.title.toLocaleLowerCase().includes(historyQuery.trim().toLocaleLowerCase())).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const readerTitle = view === 'home' ? chatConversations.find(conversation => conversation.id === activeConversationId)?.title ?? viewNames.home : view === 'library' && panel ? panel.material.name : viewNames[view];
 
   // Recreated from the public App Shell 5 preview; the licensed Pro block is not installed.
-  function renderNotebook(initialPageId?: string) { return <LooseLeafNotebook key={`${courseId}:${initialPageId??''}`} initialPageId={initialPageId} store={notebook} courseName={course?.name ?? '当前课程'} onGenerate={() => { void notebook.flush('整理资料前保存'); setGenerationMaterialIds(materials.map(material => material.id)); setGenerationFromPractice(view==='practice'); setGenerationOpen(true); }} onReference={openReference} onLegacyVersions={() => navigate('versions')} onConfirmSource={async (origin, body) => {
+  function renderNotebook(initialPageId?: string, initialInbox = false) { return <LooseLeafNotebook key={`${courseId}:${initialPageId??''}:${initialInbox}`} initialPageId={initialPageId} initialInbox={initialInbox} store={notebook} courseName={course?.name ?? '当前课程'} onGenerate={() => { void notebook.flush('整理资料前保存'); setGenerationMaterialIds(materials.map(material => material.id)); setGenerationFromPractice(view==='practice'); setGenerationOpen(true); }} onReference={openReference} onLegacyVersions={() => navigate('versions')} onConfirmSource={async (origin, body) => {
           if (!origin.sectionId) return;
           const current = await reload(), currentVersion = current.versions.filter(version => version.courseId === courseId).sort((a, b) => b.number - a.number)[0];
           const section = currentVersion?.sections.find(item => item.id === origin.sectionId);
           if (section) { const changed = !!body && body !== richMarkdown(markdownDocument(section.body)); let expectedVersionId = currentVersion.id; if (changed) { const updated = await api<Version>('/api/versions', { action: 'save', courseId, expectedVersionId, edits: [{ id: section.id, body }] }); expectedVersionId = updated.id; } if (section.needsReview || changed) { await api('/api/versions', { action: 'confirm-refs', courseId, expectedVersionId, sectionId: section.id }); await reload(); } }
         }}/>; }
-  return <PracticeHubProvider courseId={courseId} preload={view === 'practice' && !initialLoading}><NotebookProvider store={notebook}><div data-view={view} className={`app-shell app-shell-5 ${panel ? 'has-inspector' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
+  return <PracticeHubProvider courseId={courseId} preload={view === 'practice' && !initialLoading}><NotebookProvider store={notebook} onOpenDestination={openNotebookDestination}><div data-view={view} className={`app-shell app-shell-5 ${panel ? 'has-inspector' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
     <a className="skip-link" href="#main">跳到主要内容</a>
     {mobileMenu && <button className="nav-backdrop" aria-label="关闭课程导航" onClick={() => setMobileMenu(false)} />}
     <aside id="shell-navigation" aria-label="学习导航" className={`sidebar ${mobileMenu ? 'sidebar-open' : ''}`}>
@@ -425,17 +500,17 @@ export default function Workbench({ accountEmail = null }: { accountEmail?: stri
       <nav aria-label="AI 学习"><button className={`nav-item ${view==='home'?'active':''}`} aria-label="新对话" title="新对话" onClick={() => navigate('home', courseId, true)} aria-current={view==='home'?'page':undefined}><LayoutDashboard size={16}/><span>新对话</span></button></nav>
       <p className="nav-label content-nav-label">学习内容</p>
       <nav aria-label="学习内容">{([['analytics',TrendingUp],['library',FolderOpen],['outline',BookOpen],['practice',ListChecks]] as const).map(([id,Icon]) => <button key={id} className={`nav-item ${view===id?'active':''}`} aria-label={viewNames[id]} title={viewNames[id]} onClick={() => navigate(id)} aria-current={view===id?'page':undefined}><Icon size={16}/><span>{viewNames[id]}</span>{id==='library' && materials.length>0 && <small>{materials.length}</small>}</button>)}</nav>
-      <div className="sidebar-course"><button className="course-select-trigger" type="button" aria-label="展开课程书架" title={course?.name ?? '切换课程'} aria-haspopup="dialog" aria-expanded={courseShelfOpen} onClick={() => setCourseShelfOpen(true)} disabled={!!busy}><BookOpen size={16}/><span>{course?.name ?? '选择一门课程'}</span><ChevronDown size={14}/></button><Button className="sidebar-add-course" size="icon" variant="ghost" aria-label="添加课程" title="添加课程" onClick={() => setCreateOpen(true)}><Plus size={15}/></Button></div>
+      <div className="sidebar-course"><button className="course-select-trigger" type="button" aria-label={course ? `切换课程，当前课程：${course.name}` : '切换课程'} title={course?.name ?? '切换课程'} aria-haspopup="dialog" aria-expanded={courseShelfOpen} onClick={() => setCourseShelfOpen(true)} disabled={!!busy}><ChevronsUpDown size={16}/><span>{course?.name ?? '选择一门课程'}</span><ChevronDown size={14}/></button></div>
       <Button className="sidebar-toggle" variant="ghost" aria-label={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'} aria-expanded={!sidebarCollapsed} title={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'} onClick={toggleSidebar}>{sidebarCollapsed ? <PanelLeftOpen size={17}/> : <PanelLeftClose size={17}/>}<span>{sidebarCollapsed ? '展开侧栏' : '收起侧栏'}</span></Button>
       <ProfileMenu triggerRef={profileTrigger} onSettings={openSettings}/>
     </aside>
     <div className="workspace">
-      <header className="topbar"><Button variant="ghost" size="icon" className="mobile-menu" aria-label="展开课程导航" aria-expanded={mobileMenu} aria-controls="shell-navigation" onClick={() => setMobileMenu(true)}><Menu size={18}/></Button><h1 title={readerTitle}>{readerTitle}</h1><div className="shell-reader-actions"><span title={course?.name}>{course?.name}</span><Button variant="ghost" size="icon" aria-label="切换课程" title="切换课程" onClick={() => setCourseShelfOpen(true)}><BookOpen size={15}/></Button><Button variant="ghost" size="icon" aria-label="上传学习资料" title="上传资料" onClick={() => openUpload('files')}><Upload size={15}/></Button>{view === 'library' && panel && <Button variant="ghost" size="icon" aria-label="关闭原文面板" title="关闭资料" onClick={() => setPanel(null)}><X size={16}/></Button>}</div></header>
+      <header className="topbar"><Button variant="ghost" size="icon" className="mobile-menu" aria-label="展开课程导航" aria-expanded={mobileMenu} aria-controls="shell-navigation" onClick={() => setMobileMenu(true)}><Menu size={18}/></Button><h1 title={readerTitle}>{readerTitle}</h1><div className="shell-reader-actions"><span title={course?.name}>{course?.name}</span><Button variant="ghost" size="icon" aria-label="切换课程" title="切换课程" onClick={() => setCourseShelfOpen(true)}><ChevronsUpDown size={15}/></Button><Button variant="ghost" size="icon" aria-label="上传学习资料" title="上传资料" onClick={() => openUpload('files')}><Upload size={15}/></Button>{view === 'library' && panel && <Button variant="ghost" size="icon" aria-label="关闭原文面板" title="关闭资料" onClick={() => setPanel(null)}><X size={16}/></Button>}</div></header>
       <div className={`workarea ${view === 'library' && desktopLibrary ? 'library-master-detail' : ''}`}>
       <main id="main" ref={main} tabIndex={-1} className={`content-view view-${view}`}>
         {error && <div className="error-banner" role="alert"><CircleAlert size={18}/><span>{error}</span><Button size="sm" variant="ghost" onClick={() => void run('刷新数据',async()=>{await reload();})}>刷新数据</Button><Button size="icon" variant="ghost" aria-label="关闭错误提示" onClick={()=>setError('')}><X size={16}/></Button></div>}
         {initialLoading ? <div className="workspace-loading"><LoaderCircle className="spin" size={27}/><p>正在打开你的学习空间</p></div> : <>
-        {view === 'home' && <LearningHome key={`${courseId}-${newChatKey}`} courseId={courseId} initialConversationId={activeConversationId} conversations={chatConversations} onConversationsChange={setChatConversations} onSelectConversation={setActiveConversationId} historyOpen={historyOpen} onPendingChange={reportPendingChat} onOpenHistory={() => { setHistoryQuery(''); setHistoryOpen(true); }}/>}
+        {view === 'home' && <LearningHome key={`${courseId}-${newChatKey}`} courseId={courseId} materials={materials} onRefreshMaterials={async () => { const fresh = await api<Workspace>('/api/workspace?chatSources=1'); setWorkspace(fresh); }} onOpenLibrary={() => void navigate('library')} initialConversationId={activeConversationId} conversations={chatConversations} onConversationsChange={setChatConversations} onSelectConversation={setActiveConversationId} historyOpen={historyOpen} onPendingChange={reportPendingChat} onOpenHistory={() => { setHistoryQuery(''); setHistoryOpen(true); }}/>}
         {view === 'analytics' && <LearningAnalytics key={courseId} courseId={courseId} onOpenPractice={route => void openPracticeLocation(route)} onLibrary={() => void navigate('library')} onOutline={() => void navigate('outline')} onVersions={() => void navigate('versions')}/>}
         {view === 'practice' && <PracticeStudyProvider key={courseId} courseId={courseId}><div className={`practice-center ${practiceSection === 'overview' ? 'practice-center-overview' : 'practice-center-subpage'}`}>
           {practiceSection === 'overview' ? <>
@@ -450,8 +525,8 @@ export default function Workbench({ accountEmail = null }: { accountEmail?: stri
               <span className="practice-cover-copy"><strong>{title}</strong><small>{description}</small></span>
             </button>)}</nav>
           </> : <>
-            <nav className={`practice-subpage-nav hub-${practiceSection}`} aria-label="练习中心返回路径"><Button variant="ghost" className="practice-back-button" onClick={() => practiceBackAction ? practiceBackAction.onClick() : practiceRoute.fromFile && (practiceRoute.materialId || practiceRoute.pageId) ? void openPracticeLocation({ section: practiceSection, activity: 'file', materialId: practiceRoute.materialId, pageId: practiceRoute.pageId }) : choosePracticeSection(practiceRoute.activity ? practiceSection : 'overview')}><ArrowLeft size={16}/>{practiceBackAction?.label??('返回'+(practiceRoute.fromFile ? practiceSection === 'mistakes' ? '资料错题' : '资料内容' : practiceRoute.activity ? practiceTitles[practiceSection] : '练习中心'))}</Button></nav>
-            {practiceRoute.activity ? <div className={`practice-activity hub-${practiceSection}`}><PracticeActivityPage key={`${courseId}:${JSON.stringify(practiceRoute)}`} courseId={courseId} section={practiceSection} location={practiceRoute} materials={materials} version={latest} onOpen={openPracticeLocation} onUpload={()=>openUpload('files')} onMaterial={material=>setPanel({material})} onSource={openReference} onReload={reload} registerLeave={registerPracticeLeave} registerBackAction={registerPracticeBackAction} notebook={renderNotebook(practiceRoute.pageId)} knowledgeSources={<ReviewSourcePicker materials={materials} selectedIds={reviewSourceIds} purpose="练习" onSelect={setReviewSourceIds} onContinue={()=>openSelectedSources(true)} onLibrary={()=>navigate('library')} onExam={()=>choosePracticeSection('papers')}/>}/></div> : <PracticeHub courseId={courseId} section={practiceSection} onOpen={route=>void openPracticeLocation(route)}/>}
+            <nav className={`practice-subpage-nav hub-${practiceSection}`} aria-label="练习中心返回路径"><Button variant="ghost" className="practice-back-button" onClick={() => practiceBackAction ? practiceBackAction.onClick() : practiceRoute.fromFile && practiceRoute.collectionId ? void openPracticeLocation({ section: practiceSection, activity: 'file', collectionId: practiceRoute.collectionId }) : practiceLibraryOrigin.current ? void returnToPracticeMaterial() : practiceRoute.fromFile && (practiceRoute.materialId || practiceRoute.pageId) ? void openPracticeLocation({ section: practiceSection, activity: 'file', materialId: practiceRoute.materialId, pageId: practiceRoute.pageId }) : choosePracticeSection(practiceRoute.activity ? practiceSection : 'overview')}><ArrowLeft size={16}/>{practiceBackAction?.label??(practiceRoute.fromFile && practiceRoute.collectionId ? '返回题组' : practiceLibraryOrigin.current ? '返回资料' : '返回'+(practiceRoute.fromFile ? practiceSection === 'mistakes' ? '资料错题' : '资料内容' : practiceRoute.activity ? practiceTitles[practiceSection] : '练习中心'))}</Button></nav>
+            {practiceRoute.activity ? <div className={`practice-activity hub-${practiceSection}`}><PracticeActivityPage canPublishAssignments={!!accountEmail} key={`${courseId}:${JSON.stringify(practiceRoute)}`} courseId={courseId} section={practiceSection} location={practiceRoute} materials={materials} version={latest} onOpen={openPracticeLocation} onUpload={()=>openUpload('files')} onMaterial={material=>setPanel({material})} onSource={openReference} onReload={reload} registerLeave={registerPracticeLeave} registerBackAction={registerPracticeBackAction} notebook={renderNotebook(practiceRoute.pageId)} knowledgeSources={<ReviewSourcePicker materials={materials} selectedIds={reviewSourceIds} onSelect={setReviewSourceIds} onContinue={()=>openSelectedSources(true)} onLibrary={()=>navigate('library')} onExam={()=>choosePracticeSection('papers')}/>}/></div> : <PracticeHub courseId={courseId} section={practiceSection} onOpen={route=>void openPracticeLocation(route)}/>}
           </>}
         </div></PracticeStudyProvider>}
         {view === 'library' && <>
@@ -484,7 +559,7 @@ export default function Workbench({ accountEmail = null }: { accountEmail?: stri
             status={status}
           />
         </>}
-        {view === 'outline' && renderNotebook()}
+        {view === 'outline' && renderNotebook(notebookDestination?.kind === 'page' ? notebookDestination.pageId : undefined, notebookDestination?.kind === 'inbox')}
         {view==='versions' && <>
           <div className="page-heading"><div><h1>每次积累，都有迹可循</h1><p>新资料补进来，你的理解留下来。</p></div>{mathDemo&&<Button disabled={!!busy} onClick={()=>void importSamples('supplement')}><Plus size={16}/>补充例题样例</Button>}</div>
           {!latest ? <div className="empty-state"><div className="empty-icon"><History size={32}/></div><h3>还没有复习版本</h3><p>生成第一份提纲后，每次保存和更新都会在这里留下记录。</p><Button onClick={()=>navigate('outline')}>准备复习提纲<ArrowRight size={16}/></Button></div> : <>
@@ -495,16 +570,17 @@ export default function Workbench({ accountEmail = null }: { accountEmail?: stri
         </>}
       </main>
       {view === 'library' && desktopLibrary && !panel && !initialLoading && <section className="library-reader library-reader-empty" aria-label="资料阅读"><div><FileText size={34}/><h2>选择一份资料开始阅读</h2><p>从左侧选择资料，或上传新的讲义、笔记与套卷。</p></div></section>}
-      {panel && <aside className={`inspector ${view === 'practice' && panel.reference ? 'practice-source-inspector' : ''} ${panelGuide ? 'inspector-exam' : ''} ${view === 'library' && desktopLibrary ? 'library-reader' : ''}`} aria-label="资料与原文对照">
+      {panel && <aside ref={materialReader} tabIndex={-1} className={`inspector ${view === 'practice' && panel.reference ? 'practice-source-inspector' : ''} ${panelGuide ? 'inspector-exam' : ''} ${view === 'library' && desktopLibrary ? 'library-reader' : ''}`} aria-label="资料与原文对照">
         <div className="inspector-header">{view === 'library' && desktopLibrary ? <>
-          <h2 id="library-reader-title" title={panel.material.name}>{panel.material.name}</h2>
+          <div className="library-reader-title"><h2 id="library-reader-title" title={panel.material.name}>{panel.material.name}</h2><small>{status(panel.material)}</small></div>
           <div className="library-reader-actions">
+            {['application/pdf','image/png','image/jpeg'].includes(panel.material.mime)&&<Button variant="ghost" size="icon" aria-label="识别文字" title="识别文字" onClick={()=>setExtractionMaterialId(panel.material.id)}><FileSearch size={19}/></Button>}
             <a href={withBasePath(`/api/files/${panel.material.id}`)} target="_blank" rel="noreferrer" aria-label="打开原文件" title="打开原文件"><ExternalLink size={19}/></a>
             <a href={withBasePath(`/api/files/${panel.material.id}`)} download={panel.material.name} aria-label="下载原文件" title="下载原文件"><ArrowDownToLine size={19}/></a>
             <Button variant="ghost" size="icon" aria-label="删除当前资料" title="删除资料" disabled={!!busy} onClick={() => { setError(''); setMaterialToDelete(panel.material); }}><Trash2 size={19}/></Button>
           </div>
         </> : <><span><FileText size={17}/>{panel.reference ? '原文对照' : '资料详情'}</span><Button variant="ghost" size="icon" aria-label="关闭原文面板" onClick={() => setPanel(null)}><X size={18}/></Button></>}</div>
-        <div className={`inspector-content ${view === 'library' && desktopLibrary ? 'material-reader-content' : ''}`}><div id={view === 'library' && desktopLibrary ? 'library-reader-settings' : undefined} className={view === 'library' && desktopLibrary ? 'library-reader-settings' : undefined} hidden={view === 'practice' && !!panel.reference || view === 'library' && desktopLibrary}>{view === 'library' && desktopLibrary ? <div className="library-reader-metadata"><div><strong>{panel.material.chapter || '未分类'}</strong><span>{documentLabel(panel.material.mime)} · {sizeLabel(panel.material.size)} · {status(panel.material)}</span><p className="source-origin">{panel.material.origin.startsWith('高考真题 · 来源：') ? <a href={panel.material.origin.slice('高考真题 · 来源：'.length)} target="_blank" rel="noreferrer">高考真题 · 查看原始来源</a> : panel.material.origin}</p></div><time dateTime={panel.material.createdAt}>{dateLabel(panel.material.createdAt)}</time></div> : <><div className="inspector-title"><span className={`file-icon ${panel.material.status === 'review' ? 'file-note' : ''}`}><FileText size={22}/><small>{documentLabel(panel.material.mime)}</small></span><div><h2>{panel.material.name}</h2><p>{sizeLabel(panel.material.size)} · {status(panel.material)}</p></div></div><p className="source-origin">{panel.material.origin.startsWith('高考真题 · 来源：') ? <a href={panel.material.origin.slice('高考真题 · 来源：'.length)} target="_blank" rel="noreferrer">查看原始来源</a> : panel.material.origin}</p></>}
+        <div className={`inspector-content ${view === 'library' && desktopLibrary ? 'material-reader-content' : ''}`}><div id={view === 'library' && desktopLibrary ? 'library-reader-settings' : undefined} className={view === 'library' && desktopLibrary ? 'library-reader-settings' : undefined} hidden={view === 'practice' && !!panel.reference || view === 'library' && desktopLibrary && panel.material.status !== 'review' && !panel.material.conflictResolution && !panel.material.excluded}>{view === 'library' && desktopLibrary ? <div className="library-reader-metadata"><div><strong>{panel.material.chapter || '未分类'}</strong><span>{documentLabel(panel.material.mime)} · {sizeLabel(panel.material.size)} · {status(panel.material)}</span><p className="source-origin">{panel.material.origin.startsWith('高考真题 · 来源：') ? <a href={panel.material.origin.slice('高考真题 · 来源：'.length)} target="_blank" rel="noreferrer">高考真题 · 查看原始来源</a> : panel.material.origin}</p></div><time dateTime={panel.material.createdAt}>{dateLabel(panel.material.createdAt)}</time></div> : <><div className="inspector-title"><span className={`file-icon ${panel.material.status === 'review' ? 'file-note' : ''}`}><FileText size={22}/><small>{documentLabel(panel.material.mime)}</small></span><div><h2>{panel.material.name}</h2><p>{sizeLabel(panel.material.size)} · {status(panel.material)}</p></div></div><p className="source-origin">{panel.material.origin.startsWith('高考真题 · 来源：') ? <a href={panel.material.origin.slice('高考真题 · 来源：'.length)} target="_blank" rel="noreferrer">查看原始来源</a> : panel.material.origin}</p></>}
         {panel.material.name===chineseExamInfo['2023-new-i'].name&&<p className="exam-source-note">这份网络整理版把现代文阅读总分误排为 36 分；各题分值合计为 35 分。文件不含参考答案。</p>}{panel.material.name===chineseExamInfo['2024-new-ii'].name&&<p className="exam-source-note">这份试卷文件只含题目，不含参考答案。</p>}{examGuideCard}
         {panel.reference && <div className="reference-context"><span><BookOpen size={13}/>原文对照 · {panel.reference.location==='paragraph'?'选中的原文':sourceLocation(panel.reference.name,panel.reference.page)}</span><p>{panel.reference.anchor?.quote??panel.reference.snippet}</p><small>生成内容可能引用核对后文字，请同时对照原文件。</small></div>}
         {panel.material.status==='review' && !panel.material.conflictResolution && <div className="inspector-issue"><span className="issue-label"><CircleAlert size={15}/>发现一处内容冲突</span><h3>{'互斥是否意味着独立？'}</h3><div className="conflict-quote"><small>你的笔记</small><p>{'“只要两个事件互斥，它们就一定相互独立。”'}</p></div><div className="conflict-reference"><small>参考资料</small><p>{'两个事件的概率都大于零时，互斥事件不独立。'}</p><button onClick={()=>{const m=materials.find(m=>m.fixture===('independence'));if(m)setPanel({material:m});else setToast('请先导入独立性参考讲义。');}}>{'查看独立性参考讲义'}<ArrowRight size={13}/></button></div><p className="muted small">采纳后，后续提纲和练习使用参考结论；你的原始笔记保持不变。</p><div className="conflict-actions"><Button disabled={!!busy} onClick={()=>void resolveConflict(panel.material,'accept-reference')}>采纳参考结论</Button><Button variant="secondary" disabled={!!busy} onClick={()=>setConflictFeedbackOpen(true)}>暂不采纳</Button></div>{conflictFeedbackOpen && <div className="conflict-feedback"><b>为什么暂不采纳？</b><div className="conflict-reasons">{conflictReasons.map(([value,label])=><label key={value}><input type="radio" name="conflict-reason" value={value} checked={conflictFeedbackReason===value} onChange={()=>setConflictFeedbackReason(value)}/><span>{label}</span></label>)}</div><label className="conflict-note">补充说明（选填）<textarea maxLength={500} value={conflictFeedbackNote} onChange={event=>setConflictFeedbackNote(event.target.value)} /></label><p>提交后，这份冲突资料将暂停用于生成提纲和练习；其他无冲突资料不受影响。完成核对后可随时恢复。</p><Button disabled={!conflictFeedbackReason||!!busy} onClick={()=>void resolveConflict(panel.material,'pause-conflict')}>提交反馈并暂停使用</Button></div>}</div>}
@@ -514,24 +590,55 @@ export default function Workbench({ accountEmail = null }: { accountEmail?: stri
         {!panel.material.fixture && <div className="stored-note"><CircleAlert size={16}/><p>文件保存在当前学习空间。提取后可在复习材料中核对原页文字，再选择发送给 AI 助手 整理。</p></div>}
         <div className="source-controls"><ChapterField key={panel.material.id+'-'+panel.material.chapter} chapter={panel.material.chapter} chapters={materials.map(m=>m.chapter)} disabled={!!busy} onSave={chapter=>run('保存章节',async()=>{const m=await api<Material>(`/api/materials/${panel.material.id}`,{chapter},'PATCH');await reload();setPanel(p=>p?{...p,material:m}:p);setToast('章节归属已保存。');})}/>{panel.material.status!=='review' && <Button variant="ghost" size="sm" disabled={!!busy} onClick={()=>void toggleExclude(panel.material)}>{panel.material.excluded?'恢复纳入范围':'从生成范围排除'}</Button>}</div>
         </div>
-        </div>{view === 'library' && desktopLibrary ? <MaterialStudyReader key={courseId} courseId={courseId} material={panel.material} materials={materials} reference={panel.reference} initialPage={panel.reference?.location==='paragraph'||panel.reference?.location==='image'?1:panel.reference?.page??panel.previewPage??1} notebook={notebook} onReference={openReference} onReload={reload} onNotebook={pageId=>{try{workspaceLocalStorage.setItem(`lms.notebook.position.${courseId}`,`${pageId}:0`);}catch{/* Default reading location is still usable. */}navigate('outline');}} onPractice={(materialId,section='knowledge')=>{void openPracticeLocation({section,activity:section==='mistakes'?'mistakes':'sources',materialId});}}/> : view === 'practice' && panel.reference ? <div className="practice-source-preview"><h2>{panel.material.name}</h2><div className="preview-caption"><span>原始文件 · {sourceLocation(panel.reference.name,panel.reference.page)}</span><a href={withBasePath(`/api/files/${panel.material.id}`)} target="_blank" rel="noreferrer"><ExternalLink size={13}/>打开原文件</a></div><OriginalFilePreview key={`${panel.material.id}:${panel.reference.page}:${panel.reference.snippet}`} material={panel.material} initialPage={panel.reference.location==='paragraph'||panel.reference.location==='image'?1:panel.reference.page} studyAnnotations={{mode:'browse',focusAnchor:{kind:panel.reference.location==='image'?'region':'text',page:panel.reference.location==='paragraph'||panel.reference.location==='image'?undefined:panel.reference.page,displayPage:panel.reference.anchor?.displayPage,quote:panel.reference.anchor?.quote??panel.reference.snippet,prefix:panel.reference.anchor?.prefix??'',suffix:panel.reference.anchor?.suffix??'',rects:panel.reference.anchor?.rects??[]}}}/></div> : <><ExtractedContent key={panel.material.id} readingMode={view === 'library' && desktopLibrary} material={panel.material} initialPage={panel.reference?.page??panel.previewPage??1} onComplete={async()=>{const next=await reload();setPanel(p=>p?{...p,material:next.materials.find(m=>m.id===p.material.id)??p.material}:p);}} onViewPage={page=>{setPanel(p=>p?{...p,previewPage:page,reference:undefined}:p);requestAnimationFrame(()=>document.querySelector('.inspector .preview-caption')?.scrollIntoView({behavior:'smooth',block:'start'}));}}/>
+        </div>{view === 'library' ? <MaterialStudyReader key={courseId} courseId={courseId} aiLoginRequired={!!workspace.privateCloud&&!accountEmail} onLogin={()=>login(false)} material={panel.material} materials={materials} reference={panel.reference} initialPage={panel.reference?.location==='paragraph'||panel.reference?.location==='image'?1:panel.reference?.page??panel.previewPage??1} notebook={notebook} onReference={openReference} onReload={reload} onExtract={() => setExtractionMaterialId(panel.material.id)} onNotebook={pageId => {
+          if (pageId) void openNotebookDestination({ kind: 'page', pageId });
+          else void navigate('outline');
+        }} onPractice={(materialId, section = 'knowledge', activity, collectionId) => {
+          void openPracticeLocation({ section, activity: activity ?? (section === 'mistakes' ? 'file' : section === 'papers' ? 'practice' : 'file'), materialId, ...(collectionId ? {collectionId} : {}) }, panel);
+        }}/> : view === 'practice' && panel.reference ? <div className="practice-source-preview"><h2>{panel.material.name}</h2><div className="preview-caption"><span>原始文件 · {panel.reference.practiceSource?`第 ${panel.reference.practiceSource.number} 题${panel.reference.practiceSource.kind==='answer'?' · 答案':' · 题目'}`:sourceLocation(panel.reference.name,panel.reference.page)}</span><a href={withBasePath(`/api/files/${panel.material.id}`)} target="_blank" rel="noreferrer"><ExternalLink size={13}/>打开原文件</a></div><OriginalFilePreview key={`${panel.material.id}:${panel.reference.page}:${panel.reference.snippet}`} material={panel.material} initialPage={panel.reference.location==='paragraph'||panel.reference.location==='image'?1:panel.reference.page} studyAnnotations={{mode:'browse',highlightFocus:!!panel.reference.practiceSource,focusFallbackQuote:panel.reference.anchor?.fallbackQuote,focusAnchor:{kind:panel.reference.location==='image'?'region':'text',page:panel.reference.location==='paragraph'||panel.reference.location==='image'?undefined:panel.reference.page,displayPage:panel.reference.anchor?.displayPage,quote:panel.reference.anchor?.quote??panel.reference.snippet,prefix:panel.reference.anchor?.prefix??'',suffix:panel.reference.anchor?.suffix??'',rects:panel.reference.anchor?.rects??[]}}}/></div> : <><ExtractedContent key={panel.material.id} material={panel.material} initialPage={panel.reference?.page??panel.previewPage??1} onComplete={async()=>{const next=await reload();setPanel(p=>p?{...p,material:next.materials.find(m=>m.id===p.material.id)??p.material}:p);}} onViewPage={page=>{setPanel(p=>p?{...p,previewPage:page,reference:undefined}:p);requestAnimationFrame(()=>document.querySelector('.inspector .preview-caption')?.scrollIntoView({behavior:'smooth',block:'start'}));}}/>
         <div className="preview-caption"><span>原始文件</span><a href={withBasePath(`/api/files/${panel.material.id}`)} target="_blank" rel="noreferrer"><ArrowDownToLine size={13}/>打开原文件</a></div>{panel.material.mime==='application/pdf' ? <PdfPreview key={`${panel.material.id}-${panel.reference?.page??panel.previewPage??1}`} name={panel.material.name} url={withBasePath(`/api/files/${panel.material.id}`)} initialPage={panel.reference?.page??panel.previewPage??1} landmarks={panelGuide?.landmarks}/> : panel.material.mime.startsWith('image/') ? <div className="image-preview"><img src={withBasePath(`/api/files/${panel.material.id}`)} alt={panel.material.name} onError={e=>{e.currentTarget.alt='图片无法显示，请打开原文件检查。';}}/></div> : <p className="stored-note">上方显示按原始顺序提取的文字。Office 排版、图片和复杂公式请下载原文件对照；Word 与 TXT 的段号不代表打印页码。</p>}
         <p className="preview-footnote">原文件与导入记录保留。演示结果不代表实际模型识别质量。</p></>}
       </div></aside>}
+      {view==='library'&&panel&&panel.material.id===extractionMaterialId&&<Modal open onOpenChange={open=>{if(!open)setExtractionMaterialId(null);}} title="识别文字" description={panel.material.name} wide>
+        <ExtractedContent key={panel.material.id} material={panel.material} initialPage={panel.previewPage??1} onComplete={async()=>{const next=await reload();setPanel(current=>current&&{...current,material:next.materials.find(item=>item.id===current.material.id)??current.material});}} onViewPage={page=>{setPanel(current=>current&&{...current,previewPage:page,reference:undefined});setExtractionMaterialId(null);}}/>
+      </Modal>}
       </div>
     </div>
 
-    {generationOpen&&<GenerationDialog courseId={courseId} expectedVersionId={latest?.id??null} materialIds={generationMaterialIds} notebook={notebook} onClose={()=>setGenerationOpen(false)} onSaved={async()=>{await reload();await notebook.reload();setGenerationOpen(false);if(generationFromPractice)void openPracticeLocation({section:'knowledge',activity:'organize'});else void navigate('outline');setToast(generationFromPractice?'已保存复习材料。请先核对段落和引用，再到练习中心的知识点巩固出题。':'已采用所选内容并保存为新版本，请逐段核对内容及引用。');}}/>}<Modal error={error} open={uploadOpen} onOpenChange={value=>{if(!busy)setUploadOpen(value);}} title="导入收件箱" description={`先暂存文件，再确认所属课程。支持 ${supportedFormats}，每份 100 MB。`}>
-      <div className="import-course-context"><BookOpen size={16}/><span>新文件默认归入：{course?.name}</span><small>每份文件都可单独改课程</small></div><div className="modal-tabs"><button aria-pressed={uploadTab==='files'} className={uploadTab==='files'?'selected':''} onClick={()=>{setUploadTab('files');void reloadInbox();}} disabled={!!busy}>上传我的文件</button><button aria-pressed={uploadTab==='samples'} className={uploadTab==='samples'?'selected':''} onClick={()=>setUploadTab('samples')} disabled={!!busy}><FileText size={14}/>{mathDemo?'中文演示资料':'高考真题资料'}</button></div>
-      {uploadTab==='files' ? <><div className={`dropzone ${dragging?'dragging':''}`} onDragOver={e=>{e.preventDefault();if(!busy)setDragging(true);}} onDragLeave={()=>setDragging(false)} onDrop={e=>{e.preventDefault();setDragging(false);if(!busy)queueFiles(e.dataTransfer.files);}}><span><Upload size={27}/></span><h3>把资料拖到这里</h3><p>{supportedFormats} · 每份不超过 100 MB</p><Button disabled={!!busy} onClick={()=>fileInput.current?.click()}>选择本机文件</Button><input ref={fileInput} type="file" aria-label="选择上传资料" accept=".pdf,.png,.jpg,.jpeg,.docx,.pptx,.txt" multiple hidden onChange={e=>{if(e.target.files)queueFiles(e.target.files);e.target.value='';}}/></div>
-        <PasteMaterial disabled={!!busy} onAdd={file=>queueFiles([file])}/>{jobs.length>0 && <div className="upload-queue">{jobs.map((job,i)=><div key={i} className={`upload-item ${job.state==='error'?'upload-error':''}`}><FileText size={19}/><div><b>{job.file.name}</b><small>{job.message || sizeLabel(job.file.size)}</small></div>{job.state==='saving'?<LoaderCircle size={17} className="spin"/>:<><Button variant="ghost" size="icon" disabled={!!busy} aria-label={`重试暂存${job.file.name}`} onClick={()=>{setJobs(v=>v.filter((_,j)=>i!==j));queueFiles([job.file]);}}><Upload size={15}/></Button><Button variant="ghost" size="icon" disabled={!!busy} aria-label={`移除${job.file.name}`} onClick={()=>setJobs(v=>v.filter((_,j)=>i!==j))}><X size={15}/></Button></>}</div>)}</div>}
-        {inbox.length>0 && <div className="inbox-list"><div className="inbox-heading"><b>待确认 · {inbox.length} 份</b><label>全部归入 <select aria-label="全部文件归属课程" value="" disabled={!!busy} onChange={e=>void assignAllInbox(e.target.value)}><option value="" disabled>选择课程</option>{workspace.courses.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label></div>{inbox.map(item=><div className="inbox-row" key={item.id}><FileText size={19}/><div className="inbox-file"><b>{item.name}</b><small>{sizeLabel(item.size)} · {item.source} · {inboxErrors[item.id] || '已暂存，尚未进入资料库'}</small></div><select aria-label={`${item.name}所属课程`} value={item.courseId ?? ''} disabled={!!busy} onChange={e=>void assignInbox(item.id,e.target.value)}><option value="" disabled>选择课程</option>{workspace.courses.map(course=><option key={course.id} value={course.id}>{course.name}</option>)}</select><Button variant="ghost" size="icon" disabled={!!busy} aria-label={`移除暂存文件${item.name}`} onClick={()=>void discardInbox(item.id)}><X size={15}/></Button></div>)}</div>}
-        {importResults.length>0 && <div className="inbox-results" aria-live="polite">{importResults.map((result,index)=><div key={`${result.name}-${index}`}><Check size={14}/><span>{result.name}：{result.message}</span></div>)}</div>}
-        <div className="info-strip"><ShieldCheck size={15}/><span>QQ、网盘文件下载后可批量拖入；旧版 .doc / .ppt 请另存为 DOCX / PPTX 或 PDF。待确认文件保存在你的学习空间，确认课程后才加入资料库并提取文字。</span></div><div className="modal-footer"><Button onClick={()=>{setJobs([]);setUploadOpen(false);navigate('home');}} disabled={!!busy}>稍后处理</Button><Button variant="primary" disabled={!!busy || !inbox.length || inbox.some(item=>!item.courseId)} onClick={()=>void uploadFiles()}>{busy==='导入资料'?<LoaderCircle size={16} className="spin"/>:<Upload size={16}/>}确认归属并导入</Button></div></> : <>
-        <div className="sample-intro"><span className="sample-icon"><BookOpen size={23}/></span><div><h3>{mathDemo?'概率论 · 期末复习体验包':'高中语文 · 高考真题资料'}</h3><p>{mathDemo?'4 份简短中文 PDF，用于体验演示流程。':'2023、2024 年全国新课标卷。打开整卷后可按阅读、语言运用、写作等部分选择。'}</p></div></div>
+    {generationOpen&&<GenerationDialog courseId={courseId} expectedVersionId={latest?.id??null} materialIds={generationMaterialIds} notebook={notebook} onClose={()=>setGenerationOpen(false)} onSaved={async()=>{await reload();await notebook.reload();setGenerationOpen(false);if(generationFromPractice)void openPracticeLocation({section:'knowledge',activity:'organize'});else void navigate('outline');setToast(generationFromPractice?'已保存复习材料。请先核对段落和引用，再到练习中心的知识点巩固出题。':'已采用所选内容并保存为新版本，请逐段核对内容及引用。');}}/>}<Modal error={error} open={uploadOpen} onOpenChange={value=>{if(!busy)setUploadOpen(value);}} title={uploadTab === 'samples' ? '导入样例资料' : '上传资料'} onCloseAutoFocus={event => { event.preventDefault(); (uploadTrigger.current?.isConnected ? uploadTrigger.current : materialReader.current ?? main.current)?.focus(); }}>
+      <div className="material-import-modes" role="group" aria-label="上传方式">
+        <button type="button" aria-pressed={uploadTab === 'files'} disabled={!!busy} onClick={() => { if (uploadTab === 'samples') void reloadInbox(); setUploadTab('files'); }}><FileText size={17}/>上传文件</button>
+        <button type="button" aria-pressed={uploadTab === 'paste'} disabled={!!busy} onClick={() => { if (uploadTab === 'samples') void reloadInbox(); setUploadTab('paste'); }}><AlignLeft size={17}/>粘贴文本</button>
+        {mathDemo && <button type="button" aria-pressed={uploadTab === 'samples'} disabled={!!busy} onClick={() => setUploadTab('samples')}><BookOpen size={17}/>中文演示资料</button>}
+      </div>
+      {uploadTab !== 'samples' ? <>
+        <div hidden={uploadTab !== 'files'}>
+          <button type="button" className={`dropzone material-import-dropzone ${dragging ? 'dragging' : ''}`} disabled={!!busy}
+            onClick={() => fileInput.current?.click()}
+            onDragOver={event => { event.preventDefault(); if (!busy) setDragging(true); }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={event => { event.preventDefault(); setDragging(false); if (!busy) queueFiles(event.dataTransfer.files); }}>
+            <span><Upload size={25}/></span><strong>将文件拖到此处，或点击选择</strong>
+            <small>{supportedFormats} · 每份不超过 100 MB</small>
+          </button>
+          <input ref={fileInput} type="file" aria-label="选择上传资料" accept=".pdf,.png,.jpg,.jpeg,.docx,.pptx,.txt" multiple hidden onChange={event => { if (event.target.files) queueFiles(event.target.files); event.target.value = ''; }}/>
+        </div>
+        <div hidden={uploadTab !== 'paste'}><PasteMaterial disabled={!!busy} onAdd={file => queueFiles([file])}/></div>
+        {jobs.length>0 && <div className="upload-queue">{jobs.map((job,i)=><div key={i} className={`upload-item ${job.state==='error'?'upload-error':''}`}><FileText size={19}/><div><b>{job.file.name}</b><small>{job.message || sizeLabel(job.file.size)}</small></div>{job.state==='saving'?<LoaderCircle size={17} className="spin"/>:<><Button variant="ghost" size="icon" disabled={!!busy} aria-label={`重试暂存${job.file.name}`} onClick={()=>{setJobs(v=>v.filter((_,j)=>i!==j));queueFiles([job.file]);}}><Upload size={15}/></Button><Button variant="ghost" size="icon" disabled={!!busy} aria-label={`移除${job.file.name}`} onClick={()=>setJobs(v=>v.filter((_,j)=>i!==j))}><X size={15}/></Button></>}</div>)}</div>}
+        {inbox.length>0 && <div className="inbox-list"><div className="inbox-heading"><b>待确认 · {inbox.length} 份</b></div>{inbox.map(item=><div className="inbox-row" key={item.id}><FileText size={19}/><div className="inbox-file"><b>{item.name}</b><small>{sizeLabel(item.size)} · {item.source} · {inboxErrors[item.id] || '已暂存，尚未进入资料库'}</small></div>{inbox.length > 1 && <select aria-label={`${item.name}所属课程`} value={item.courseId ?? ''} disabled={!!busy} onChange={e=>void assignInbox(item.id,e.target.value)}><option value="" disabled>选择课程</option>{workspace.courses.map(course=><option key={course.id} value={course.id}>{course.name}</option>)}</select>}<Button variant="ghost" size="icon" disabled={!!busy} aria-label={`移除暂存文件${item.name}`} onClick={()=>void discardInbox(item.id)}><X size={15}/></Button></div>)}</div>}
+        {importResults.length>0 && <div className="inbox-results" aria-live="polite">{importResults.map(({ material, message, duplicate }) => <div key={material.id}><Check size={14}/><span>{material.name} · {message}</span><Button size="sm" variant="ghost" disabled={!!busy && busy !== '导入资料'} onClick={() => void openImportedMaterial(material)}>{duplicate ? '打开已有资料' : importResults.length === 1 ? '打开资料' : '打开'}</Button></div>)}</div>}
+        <label className="material-import-destination">
+          <span>导入位置</span>
+          <select aria-label="导入位置" value={visibleImportDestination} disabled={!!busy} onChange={event => void assignAllInbox(event.target.value)}>
+            <option value="" disabled>{inbox.length > 1 ? '各文件使用各自选定的课程' : '选择课程'}</option>
+            {workspace.courses.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+        </label>
+        <div className="modal-footer"><Button onClick={()=>{setJobs([]);setUploadOpen(false);}} disabled={!!busy}>稍后处理</Button><Button variant="primary" disabled={!!busy || !inbox.length || inbox.some(item=>!workspace.courses.some(course=>course.id===item.courseId))} onClick={()=>void uploadFiles()}>{busy==='导入资料'?<LoaderCircle size={16} className="spin"/>:<Upload size={16}/>}{importLabel}</Button></div></> : <>
+        <div className="sample-intro"><span className="sample-icon"><BookOpen size={23}/></span><div><h3>概率论 · 期末复习体验包</h3><p>4 份简短中文 PDF，用于体验演示流程。</p></div></div>
         <div className="sample-list">{mathDemo ? mathSampleKeys.map(key=><div key={key}><FileText size={18}/><div><b>{sampleInfo[key].name}</b><small>{key==='note'?'故意包含错误，用于演示冲突处理':key==='exercises'?'后续补充，用于演示增量更新':'自编演示资料'}</small></div><a href={withBasePath(`/api/samples/${key}`)} aria-label={`下载${sampleInfo[key].name}`}><ArrowDownToLine size={17}/></a></div>) : Object.entries(chineseExamInfo).map(([key,info])=><div key={key}><FileText size={18}/><div><b>{info.name}</b><small>{info.chapter} · <a href={info.source} target="_blank" rel="noreferrer">查看原始来源</a></small></div></div>)}</div>
-        <div className="info-strip"><CircleAlert size={15}/><span>{mathDemo?'先导入基础资料，再补充练习。':'同一套试卷只导入一份；2024 年Ⅰ卷附参考答案，2023 年Ⅰ卷和 2024 年Ⅱ卷只有试题。'}</span></div>
-        <div className="modal-footer">{mathDemo&&<Button disabled={!!busy} onClick={()=>void importSamples('supplement')}>仅补充练习</Button>}<Button variant="primary" disabled={!!busy} onClick={()=>void importSamples('core')}>{busy?<LoaderCircle className="spin" size={16}/>:<Plus size={16}/>}导入{mathDemo?'基础演示资料':'整套试卷'}</Button></div>
+        <div className="info-strip"><CircleAlert size={15}/><span>先导入基础资料，再补充练习。</span></div>
+        <div className="modal-footer"><Button disabled={!!busy} onClick={()=>void importSamples('supplement')}>仅补充练习</Button><Button variant="primary" disabled={!!busy} onClick={()=>void importSamples('core')}>{busy?<LoaderCircle className="spin" size={16}/>:<Plus size={16}/>}导入基础演示资料</Button></div>
       </>}
     </Modal>
     <Modal error={error} open={rangeOpen} onOpenChange={v=>{if(!busy)setRangeOpen(v);}} title="确定本次复习范围" description="选中的资料将成为提纲依据。这里使用明确标注的模拟 AI 生成。">
@@ -545,12 +652,12 @@ export default function Workbench({ accountEmail = null }: { accountEmail?: stri
       <label className="conversation-history-search"><Search size={16}/><input autoFocus type="search" aria-label="搜索对话历史" placeholder="搜索对话" value={historyQuery} onChange={event => setHistoryQuery(event.target.value)}/></label>
       <ul className="conversation-history-list">{historyConversations.map(conversation => <li key={conversation.id} className="conversation-history-row"><button type="button" className="conversation-history-entry" aria-current={activeConversationId === conversation.id ? 'true' : undefined} onClick={() => { void navigate('home').then(changed=>{if(changed)setActiveConversationId(conversation.id);}); }}><MessageSquare size={16}/><span><strong>{conversation.title}</strong><small>{conversation.messageCount} 条消息 · {dateLabel(conversation.updatedAt)}</small></span></button><span className="conversation-history-actions"><button type="button" aria-label={'重命名' + conversation.title} title="重命名" onClick={() => openRenameConversation(conversation)}><PencilLine size={15}/></button><button type="button" aria-label={'删除' + conversation.title} title="删除" onClick={() => openDeleteConversation(conversation)}><Trash2 size={15}/></button></span></li>)}{!historyConversations.length && <li className="conversation-history-empty"><MessageSquare size={24}/><p>{historyQuery ? '没有找到匹配的对话' : '还没有对话'}</p><small>{historyQuery ? '试试其他关键词。' : '开始一次学习，对话会保存在这里。'}</small></li>}</ul>
     </Modal>
-    <Modal open={courseShelfOpen} onOpenChange={value=>{if(!value)setCourseShelfOpen(false);}} title="我的课程书架" description="像打开一本书一样进入课程；封面书名默认使用你输入的课程名。">
+    <Modal open={courseShelfOpen} onOpenChange={value=>{if(!value)setCourseShelfOpen(false);}} title="我的课程书架">
       <div className="course-shelf-grid">{workspace.courses.map(item => { const itemMaterials = workspace.materials.filter(material => material.courseId === item.id).length; const itemVersions = workspace.versions.filter(version => version.courseId === item.id).length; return <button type="button" key={item.id} className={`course-book ${item.id===courseId?'selected':''}`} onClick={()=>{navigate('home',item.id);setCourseShelfOpen(false);}}><CourseCover title={item.name} seed={item.id}/><span className="course-book-title">{item.name}</span><small>{itemMaterials} 份资料 · {itemVersions} 个版本</small>{item.id===courseId&&<em>当前课程</em>}</button>; })}<button type="button" className="course-book course-book-add" onClick={()=>{setCourseShelfOpen(false);setCreateOpen(true);}}><span className="course-book-add-icon"><Plus size={24}/></span><b>添加新课程</b><small>输入课程名，生成新的学习空间</small></button></div>
       <div className="course-shelf-note"><BookOpen size={15}/><span>每门课程都有独立的资料、对话、复习材料和版本记录。</span></div>
     </Modal>
     {settingsOpen && <SettingsPanel onLogin={login} onClose={() => setSettingsOpen(false)} triggerRef={profileTrigger} courseName={course?.name ?? '尚未选择课程'} counts={{ materials: settingsWorkspace ? settingsWorkspace.materials.filter(material => material.courseId === courseId).length : null, conversations: settingsWorkspace?.courses.find(item => item.id === courseId)?.conversationCount ?? null, versions: settingsWorkspace ? settingsWorkspace.versions.filter(version => version.courseId === courseId).length : null }} statisticsLoading={!settingsWorkspace && !settingsStatsError} statisticsError={settingsStatsError} onRetryStatistics={openSettings} sidebarCollapsed={sidebarCollapsed} onSidebarChange={setSidebarPreference} accountEmail={accountEmail} privateCloud={!!workspace.privateCloud} onSignOut={async () => { if (!await notebook.flush('退出前保存')) throw new Error('笔记尚未保存，请重试保存后再退出。'); const response = await fetch(withBasePath('/api/auth/sign-out'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); if (!response.ok) throw new Error('退出暂未完成，请重试。'); notifyAuthChanged(); location.href = withBasePath('/login'); }}/ >}
-    <Modal error={error} open={createOpen} onOpenChange={setCreateOpen} title="添加一本课程书" description="输入书名即可创建独立的资料、对话和复习空间。"><form onSubmit={e=>{e.preventDefault();void run('添加课程',async()=>{const c=await api<Course>('/api/workspace',{action:'create-course',name:courseName});await reload();setCreateOpen(false);setCourseName('');navigate('home',c.id);});}}><label className="form-field">书名 / 课程名称<input autoFocus value={courseName} onChange={e=>setCourseName(e.target.value)} placeholder="例如：高等数学 · 期末复习" maxLength={60} required/></label><p className="form-helper">这个名称会显示在书架封面上；以后可以再接入 AI 根据资料自动建议书名。</p><div className="modal-footer"><Button onClick={()=>setCreateOpen(false)}>取消</Button><Button variant="primary" type="submit" disabled={!!busy || !courseName.trim()}>创建学习空间</Button></div></form></Modal>
+    <Modal error={error} open={createOpen} onOpenChange={setCreateOpen} title="添加一本课程书"><form onSubmit={e=>{e.preventDefault();void run('添加课程',async()=>{const c=await api<Course>('/api/workspace',{action:'create-course',name:courseName});await reload();setCreateOpen(false);setCourseName('');navigate('home',c.id);});}}><label className="form-field">书名 / 课程名称<input autoFocus value={courseName} onChange={e=>setCourseName(e.target.value)} placeholder="例如：高等数学 · 期末复习" maxLength={60} required/></label><p className="form-helper">这个名称会显示在书架封面上；以后可以再接入 AI 根据资料自动建议书名。</p><div className="modal-footer"><Button onClick={()=>setCreateOpen(false)}>取消</Button><Button variant="primary" type="submit" disabled={!!busy || !courseName.trim()}>创建学习空间</Button></div></form></Modal>
     <Modal open={!!historical} onOpenChange={v=>{if(!v)setHistorical(null);}} title={`复习提纲 · 版本 ${historical?.number??''}`} description="历史快照只读，查看不会修改当前版本。" wide>{historical && <><div className="history-meta">{dateLabel(historical.createdAt)} · {aiAssistantText(historical.summary)}</div><div className="history-content">{historical.sections.map(s=><section key={s.id}><h3>{s.title}</h3>{s.generation&&<p className="citation-notice">{contentOriginLabel(s.generation)}{s.edited&&' · 个人修订'}</p>}<Markdown text={s.body}/>{s.needsReview&&<p className="citation-notice">本版本中，该段引用尚待用户重新核对。</p>}{s.generation?.contentOrigin==='ai-supplement'&&<p className="citation-notice">{referenceOriginLabel(s.generation)}</p>}<div className="citations">{s.refs.map(r=><button key={r.materialId} onClick={()=>openReference(r)}><FileText size={13}/>{r.name} · {sourceLocation(r.name,r.page)}</button>)}</div></section>)}</div><div className="modal-footer"><span className="muted small">原有版本始终保留。</span><Button onClick={()=>exportOutline(historical)}><ArrowDownToLine size={16}/>导出此版本</Button></div></>}</Modal>
     <Modal error={error} open={!!materialToDelete} onOpenChange={value=>{if(!value&&!busy)setMaterialToDelete(null);}} title="删除资料" description="请确认要删除的资料。">
       {materialToDelete && <><p className="muted">确定删除“{materialToDelete.name}”吗？该资料会从当前课程移除；若原文件没有被其他课程使用，也会从学习空间删除。已保存的复习版本与作答仍保留，但其中指向这份原文件的链接将无法打开。此操作无法撤销。</p><div className="modal-footer"><Button onClick={()=>setMaterialToDelete(null)} disabled={!!busy}>取消</Button><Button variant="danger" onClick={()=>void deleteMaterial()} disabled={!!busy}>{busy==='删除资料'?'正在删除':'确认删除'}</Button></div></>}

@@ -51,7 +51,7 @@ it.each(['network','validation'])('retries a failed save explicitly with the sam
   else fetch.mockResolvedValueOnce(response({error:'暂时保存失败'},400));
   fetch.mockResolvedValue(response({revision:4}));vi.stubGlobal('fetch',fetch);
   await render();await click('已符合参考答案');await save();
-  expect(container.textContent).toContain('暂时保存失败');expect(container.textContent).toContain('你的自评：已覆盖要点');
+  expect(container.textContent).toContain('暂时保存失败');expect(container.querySelector('.original-verdict h3')?.textContent).toBe('正确');
   await act(async()=>{await vi.advanceTimersByTimeAsync(5000);});expect(fetch).toHaveBeenCalledTimes(1);
   await click('重试保存');
   expect(container.textContent).toContain('已保存到本机数据库');expect(container.textContent).not.toContain('暂时保存失败');
@@ -63,7 +63,7 @@ it.each(['network','validation'])('retries a failed save explicitly with the sam
 it('keeps conflicts blocked and never fetches a newer revision to overwrite it on retry',async()=>{
   const fetch=vi.fn(async()=>response({error:'另一个页面已保存更新'},400));vi.stubGlobal('fetch',fetch);
   await render();await click('尚未覆盖要点');await save();await click('重试保存');
-  expect(container.textContent).toContain('另一个页面已保存更新');expect(container.textContent).toContain('你的自评：还需要巩固');
+  expect(container.textContent).toContain('另一个页面已保存更新');expect(container.querySelector('.original-verdict h3')?.textContent).toBe('错误');
   expect(button('查看本组结果').disabled).toBe(true);expect(fetch).toHaveBeenCalledTimes(2);
   for(const [url,init] of fetch.mock.calls as unknown as [string,RequestInit][]){expect(url).toBe('/api/practice');expect(JSON.parse(init.body as string).revision).toBe(3);}
 });
@@ -84,4 +84,46 @@ it('waits for the final answers to save before allowing a new round',async()=>{
   await save();expect(button('开始 1 题').disabled).toBe(false);
   const stored=JSON.parse((fetch.mock.calls as unknown as [string,RequestInit][])[0][1].body as string).session;
   expect(stored.finished).toBe(true);expect(stored.answers.q).toBe(data.session!.answers.q);
+});
+
+it('archives saved AI practice before switching to a hidden-answer exam with the same draft',async()=>{
+  const writes:PracticeData['session'][]=[];
+  vi.stubGlobal('fetch',vi.fn(async(_url:string,init:RequestInit)=>{
+    writes.push(JSON.parse(init.body as string).session);
+    return response({revision:3+writes.length});
+  }));
+  await render();
+  await click('已符合参考答案');
+  await click('更多');
+  const select=document.querySelector<HTMLSelectElement>('select[aria-label="本轮模式"]')!;
+  await act(async()=>{select.value='exam';select.dispatchEvent(new Event('change',{bubbles:true}));});
+  expect(writes[0]).toMatchObject({mode:'practice',results:{q:{correct:true}}});
+  expect(container.querySelector('.original-round-feedback')).toBeNull();
+  expect(container.textContent).toContain('整组交卷并查看解析');
+  await save();
+  expect(writes[1]).toMatchObject({mode:'exam',answers:data.session!.answers,results:{},submitted:false});
+  expect(writes[1]?.roundId).toBeTruthy();
+});
+
+it('updates a generated subjective verdict through the slide-out options and keeps one attempt',async()=>{
+  const fetch=vi.fn(async()=>response({revision:4}));vi.stubGlobal('fetch',fetch);
+  await render();
+  await click('已符合参考答案');
+  const trigger=button('修改判定');
+  await click('修改判定');
+  expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  await click('还需练习');
+  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  expect(container.querySelector('.original-verdict h3')?.textContent).toBe('错误');
+  await save();
+  const state=JSON.parse((fetch.mock.calls as unknown as [string,RequestInit][])[0][1].body as string).session;
+  expect(state.attempts).toHaveLength(1);
+  expect(state.attempts[0].correct).toBe(false);
+  await click('修改判定');
+  await click('暂不确定');
+  await save();
+  const pending=JSON.parse((fetch.mock.calls as unknown as [string,RequestInit][])[1][1].body as string).session;
+  expect(pending.attempts).toHaveLength(0);
+  expect(pending.results.q.correct).toBeNull();
+  expect(container.querySelector('.original-verdict h3')?.textContent).toBe('待核对');
 });

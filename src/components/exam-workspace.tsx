@@ -4,8 +4,10 @@ import { workspaceFetch } from '@/lib/workspace-storage';
 
 import { useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { Check, ChevronLeft, ChevronRight, CircleAlert } from 'lucide-react';
+import { ChevronLeft, ChevronRight, CircleAlert, ListChecks, MoreHorizontal, ScanText } from 'lucide-react';
 import { Button } from './ui/button';
+import { Modal } from './ui/modal';
+import { PracticeAnswerSheet, PracticeFontSetting, PracticeVerdictAdjustment, PracticeVerdictHeading, usePracticePreferences } from './practice-answer-ui';
 import { QuestionStudyControls } from './practice-study-context';
 import { CaptureButton } from './notebook-context';
 import { emptyExamRecord, type ExamRecord } from '@/lib/exam-record';
@@ -32,6 +34,8 @@ export function ExamWorkspace({ courseId, materials, initialMaterialId, initialQ
   const [saving, setSaving] = useState<Record<string, boolean>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
+  const [sheet,setSheet]=useState(false),[settings,setSettings]=useState(false);
+  const [preferences,setPreferences]=usePracticePreferences();
   const latest = useRef(records), savedRef = useRef(saved), revisionRef = useRef(revisions), blocked = useRef(new Set<string>()), queue = useRef(Promise.resolve(true)), active = useRef(true);
   latest.current = records; savedRef.current = saved; revisionRef.current = revisions;
   const flushRef = useRef(async () => true);
@@ -105,20 +109,55 @@ export function ExamWorkspace({ courseId, materials, initialMaterialId, initialQ
   function update(id: string, change: (record: ExamRecord) => ExamRecord) {
     const next = { ...latest.current, [id]: change(latest.current[id] ?? emptyExamRecord()) }; latest.current = next; setRecords(next);
   }
+  const mark=currentRecord.marks[String(question)];
+  function assess(correct:boolean|null){
+    if(!currentExam)return;
+    update(currentExam.id,record=>{
+      const marks={...record.marks},markedAt={...record.markedAt};
+      if(correct===null){delete marks[String(question)];delete markedAt[String(question)];}
+      else {marks[String(question)]=correct?'correct':'wrong';markedAt[String(question)]=new Date().toISOString();}
+      return {...record,marks,markedAt};
+    });
+  }
   return <div className="exam-workspace">
     <div className="training-section-heading"><div><h2>套卷练习</h2><p>在原卷上查看完整题目，按题号作答并标记掌握情况；标为需巩固的题会进入错题复盘。</p></div></div>
     {errors.load && <p className="modal-error" role="alert">{errors.load}</p>}
     {loading ? <p role="status">正在读取本机作答记录…</p> : selectedId && !currentExam ? <div role="alert" className="empty-state"><h2>这份原卷已移除或暂不可用</h2><p>原有作答仍保留；请回到试卷书架重新选择可用原卷。</p></div> : !exams.length ? <div className="empty-state"><h2>还没有套卷</h2><p>在资料库导入或归类一份 PDF 套卷后，就可以在这里记录作答。</p></div> : currentExam && <div className="exam-paper-workspace">
       <div className="exam-paper-picker"><label htmlFor="exam-paper-select">选择套卷</label><select id="exam-paper-select" value={currentExam.id} onChange={event => { setSelectedId(event.target.value); setQuestion(allowedQuestions[0]); }}>{exams.map(material => <option key={material.id} value={material.id}>{material.name}</option>)}</select></div>
       <div className="exam-original"><div className="exam-original-heading"><div><h2>原卷 · 第 {question} 题</h2><p>{examReadingGuide(currentExam) ? '已跳到对应原卷页；' : '请翻到原题所在页；'}可用画笔或荧光笔标注原卷，再在答题区记录答案。</p></div><div className="exam-original-actions"><a href={withBasePath(`/api/files/${currentExam.id}#page=${examQuestionPage(currentExam.name, question)}`)} target="_blank" rel="noreferrer">单独打开原题 ↗</a><Button variant="secondary" onClick={() => document.getElementById('exam-answer-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>填写第 {question} 题答案 ↓</Button></div></div><PdfPreview key={`${currentExam.id}-${question}`} url={withBasePath(`/api/files/${currentExam.id}`)} initialPage={examQuestionPage(currentExam.name, question)} name={currentExam.name} landmarks={examReadingGuide(currentExam)?.landmarks} annotations={currentRecord.annotations} onAnnotationsChange={(page, strokes) => update(currentExam.id, record => ({ ...record, annotations: { ...record.annotations, [String(page)]: strokes } }))}/></div>
-      <div className="exam-answer-panel" id="exam-answer-panel"><div className="exam-answer-heading"><h2>答题区</h2><span role="status">{saving[currentExam.id] ? '正在保存…' : errors[currentExam.id] ? '保存失败' : saved[currentExam.id] === JSON.stringify(currentRecord) ? '已保存本机' : '待保存'}</span></div>
+      <div className={`exam-answer-panel practice-font-${preferences.font}`} id="exam-answer-panel">
+        <div className="exam-answer-heading"><h2>答题区</h2><div className="original-paper-tools">
+          <QuestionStudyControls question={{engine:'pdf',questionId:String(question),materialId:currentExam.id}}/>
+          <Button variant="ghost" size="sm" aria-label="打开答题卡" onClick={()=>setSheet(true)}><ListChecks size={17}/>答题卡</Button>
+          <Button variant="ghost" size="sm" aria-label="更多设置" onClick={()=>setSettings(true)}><MoreHorizontal size={17}/>更多</Button>
+        </div></div>
         <div className="exam-question-select"><label htmlFor="exam-question-select">原卷题号</label><div><Button size="icon" variant="secondary" disabled={questionIndex <= 0} aria-label="上一题" onClick={() => setQuestion(allowedQuestions[questionIndex - 1])}><ChevronLeft size={16}/></Button><select id="exam-question-select" value={question} onChange={event => setQuestion(Number(event.target.value))}>{groups.filter(group => allowedQuestions.some(number => number >= group.from && number <= group.to)).map(group => <optgroup key={group.label} label={group.label}>{Array.from({ length: group.to - group.from + 1 }, (_, index) => group.from + index).filter(number => allowedQuestions.includes(number)).map(number => <option key={number} value={number}>第 {number} 题{currentRecord.marks[String(number)] === 'wrong' ? ' · 待巩固' : ''}</option>)}</optgroup>)}</select><Button size="icon" variant="secondary" disabled={questionIndex === allowedQuestions.length - 1} aria-label="下一题" onClick={() => setQuestion(allowedQuestions[questionIndex + 1])}><ChevronRight size={16}/></Button></div></div>
-        <QuestionStudyControls question={{engine:'pdf',questionId:String(question),materialId:currentExam.id}}/><div className="exam-answer-edit"><label htmlFor="exam-answer">我的作答 · 第 {question} 题</label><textarea id="exam-answer" className="exam-lined-answer" rows={6} value={currentRecord.answers[String(question)] ?? ''} placeholder="在原卷找到完整题目后，在这里写下答案；有多个小问时可分行作答。" onChange={event => update(currentExam.id, record => ({ ...record, answers: { ...record.answers, [String(question)]: event.target.value } }))}/><p>原卷中的作答横线仍以 PDF 显示。</p>
+        <div className="exam-answer-edit"><label htmlFor="exam-answer">我的作答 · 第 {question} 题</label><textarea id="exam-answer" className="exam-lined-answer" rows={6} value={currentRecord.answers[String(question)] ?? ''} placeholder="在原卷找到完整题目后，在这里写下答案；有多个小问时可分行作答。" onChange={event => update(currentExam.id, record => ({ ...record, answers: { ...record.answers, [String(question)]: event.target.value } }))}/><p>原卷中的作答横线仍以 PDF 显示。</p>
           {currentExam.name === chineseExamInfo['2024-new-i'].name ? <p className="exam-answer-caution"><CircleAlert size={15}/>原卷含参考答案，可翻到答案页核对后标记对错。</p> : <p className="exam-answer-caution"><CircleAlert size={15}/>这份文件未确认含有参考答案，请先对照可信答案或老师讲解，再自行标记对错。</p>}
-          <div className="exam-mark-actions"><Button variant={currentRecord.marks[String(question)] === 'correct' ? 'primary' : 'secondary'} onClick={() => update(currentExam.id, record => ({ ...record, marks: { ...record.marks, [String(question)]: 'correct' }, markedAt: { ...record.markedAt, [String(question)]: new Date().toISOString() } }))}><Check size={15}/>答对／已掌握</Button><Button variant={currentRecord.marks[String(question)] === 'wrong' ? 'primary' : 'secondary'} onClick={() => update(currentExam.id, record => ({ ...record, marks: { ...record.marks, [String(question)]: 'wrong' }, markedAt: { ...record.markedAt, [String(question)]: new Date().toISOString() } }))}>答错／需巩固</Button></div>
+          <section className="practice-feedback original-round-feedback" aria-live="polite">
+            <PracticeVerdictHeading correct={mark==='correct'?true:mark==='wrong'?false:null}/>
+            <div className="original-feedback-content">
+              <div className="original-feedback-tools">
+                <div className="original-feedback-source-actions">
+                  <a className="btn btn-ghost btn-sm" href={withBasePath(`/api/files/${currentExam.id}#page=${examQuestionPage(currentExam.name,question)}`)} target="_blank" rel="noreferrer"><ScanText size={15} aria-hidden="true"/>题目原文</a>
+                </div>
+                <PracticeVerdictAdjustment key={currentExam.id+':'+question}>{close=><div className="self-assess original-actions">
+                  <Button aria-pressed={mark==='correct'} onClick={()=>{close();assess(true);}}>我答对了</Button>
+                  <Button aria-pressed={mark==='wrong'} onClick={()=>{close();assess(false);}}>还需练习</Button>
+                  <Button aria-pressed={!mark} onClick={()=>{close();assess(null);}}>暂不确定</Button>
+                </div>}</PracticeVerdictAdjustment>
+              </div>
+            </div>
+          </section>
           <CaptureButton title={`${currentExam.name} · 第 ${question} 题复盘`} body={`我的作答：\n${currentRecord.answers[String(question)] ?? ''}\n\n掌握情况：${currentRecord.marks[String(question)] === 'wrong' ? '需巩固' : currentRecord.marks[String(question)] === 'correct' ? '已掌握' : '待核对'}`} origin={{ kind: 'practice', label: '套卷复盘', courseId, exam: { materialId: currentExam.id, question }, refs: examReadingGuide(currentExam) ? [{ materialId: currentExam.id, name: currentExam.name, page: examQuestionPage(currentExam.name, question), snippet: `第 ${question} 题 · 我的作答记录` }] : [] }}/>{errors[currentExam.id] && <div className="modal-error" role="alert">{errors[currentExam.id]} <Button onClick={() => { blocked.current.delete(currentExam.id); setErrors(current => ({ ...current, [currentExam.id]: '' })); }}>重试保存</Button></div>}
         </div>
-        <details className="exam-question-picker"><summary>按章节选择其他题目</summary><div className="exam-question-groups">{groups.filter(group => allowedQuestions.some(number => number >= group.from && number <= group.to)).map(group => <section key={group.label}><h3>{group.label}</h3><div>{Array.from({ length: group.to - group.from + 1 }, (_, index) => group.from + index).filter(number => allowedQuestions.includes(number)).map(number => <button key={number} type="button" className={`${question === number ? 'active ' : ''}${currentRecord.marks[String(number)] === 'wrong' ? 'is-wrong' : ''}`} aria-pressed={question === number} onClick={() => setQuestion(number)}>{number}</button>)}</div></section>)}</div></details>
+        <PracticeAnswerSheet open={sheet} onOpenChange={setSheet} index={questionIndex} onSelect={index=>setQuestion(allowedQuestions[index])} items={allowedQuestions.map(number=>{
+          const status=currentRecord.marks[String(number)];
+          return {id:String(number),number,label:number,answered:!!currentRecord.answers[String(number)]?.trim(),correct:status==='correct'?true:status==='wrong'?false:null};
+        })}/>
+        <Modal open={settings} onOpenChange={setSettings} title="更多设置"><div className="practice-settings">
+          <PracticeFontSetting value={preferences.font} onChange={font=>setPreferences(p=>({...p,font}))}/>
+        </div></Modal>
       </div>
     </div>}
   </div>;

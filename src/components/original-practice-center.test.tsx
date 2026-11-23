@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { OriginalPracticeCenter } from './original-practice-center';
 import { ThemeProvider, ThemeToggle } from './ui-theme';
+import { PracticeStudyProvider } from './practice-study-context';
 import type { Material } from '@/lib/types';
 import type { OriginalQuestion, OriginalSessionData, QuestionBankData } from '@/lib/question-bank-types';
 vi.mock('./react-bits/CountUp',()=>({default:({to}:{to:number})=><span>{to}</span>}));
@@ -47,6 +48,22 @@ it.each([false,true])('reads an unread or stale paper explicitly before starting
   expect(calls).toEqual([{action:'prepare',courseId:'c',materialIds:['m']}]);
   expect(button('开始 2 题').disabled).toBe(false);
 });
+it('shows source files and reads questions directly in inline management',async()=>{
+  vi.stubGlobal('fetch',vi.fn(async(url:string,init?:RequestInit)=>{
+    if(url.startsWith('/api/practice-hub'))return response({withheldMaterials:[]});
+    if(init?.method==='POST')calls.push(JSON.parse(init.body as string));
+    return response({banks:init?.method==='POST'?[bank]:[],configured:false});
+  }));
+  await act(async()=>root.render(<OriginalPracticeCenter courseId="c" materials={materials} context="knowledge" management inlineManagement/>));
+  const file=container.querySelector('input[aria-label="选择文件 题目.docx"]');
+  expect(file).toBeTruthy();
+  expect(file?.closest('details')).toBeNull();
+  expect(button('读取完整原题').disabled).toBe(false);
+  await click('读取完整原题');
+  expect(calls).toEqual([{action:'prepare',courseId:'c',materialIds:['m']}]);
+  expect(container.textContent).toContain('2 道原题');
+});
+
 let root:Root,container:HTMLDivElement,stored:OriginalSessionData,calls:Record<string,unknown>[];
 let practiceBack:{label:string;onClick:()=>void}|null=null;
 const registerPracticeBack=(action:typeof practiceBack)=>{practiceBack=action;};
@@ -76,7 +93,18 @@ beforeEach(()=>{
 it.each(['single','judge'] as const)('grades %s immediately after a selection and removes the per-question submit action',async(kind)=>{
   stored.session.mode='practice';stored.questions[0]={...q,kind,answer:kind==='single'?'A':'对'};await render('knowledge');
   await act(async()=>{(container.querySelector(`input[value="${kind==='single'?'A':'对'}"]`) as HTMLInputElement).click();});
-  expect(container.querySelector('.practice-feedback')?.textContent).toContain('已判为正确');expect(container.textContent).not.toContain('提交本题');await tick();expect(stored.session.results.q1.correct).toBe(true);
+  expect(container.querySelector('.practice-feedback')?.querySelector('.original-verdict h3')?.textContent).toBe('正确');expect(container.textContent).not.toContain('提交本题');await tick();expect(stored.session.results.q1.correct).toBe(true);
+});
+it('compares my choice with the reference answer in an incorrect result',async()=>{
+  stored.session.mode='practice';
+  stored.questions[0]={...q,kind:'single',answer:'B',answerSource:'original'};
+  await render('knowledge');
+  await act(async()=>container.querySelector<HTMLInputElement>('input[value="A"]')!.click());
+  const feedback=container.querySelector('.original-round-feedback')!;
+  expect(feedback?.getAttribute('data-verdict')).toBe('incorrect');
+  expect(feedback.querySelector('.original-solution-response')?.textContent).toContain('你的作答A');
+  expect(feedback.querySelector('.original-solution-answer')?.textContent).toContain('参考答案资料提供B');
+  expect(feedback.querySelector('.original-solution-explanation')?.textContent).toContain('答案解析秘密');
 });
 it('keeps an unconfirmed answer and the active round when the theme changes', async () => {
   document.documentElement.dataset.theme = 'light';
@@ -99,18 +127,55 @@ it('keeps an unconfirmed answer and the active round when the theme changes', as
 it('waits for multi-answer confirmation and refuses an empty confirmation',async()=>{
   stored.session.mode='practice';await render('knowledge');expect(button('确认答案').disabled).toBe(true);
   await act(async()=>{(container.querySelector('input[value="A"]') as HTMLInputElement).click();(container.querySelector('input[value="C"]') as HTMLInputElement).click();});
-  expect(container.querySelector('.practice-feedback')).toBeNull();await click('确认答案');expect(container.querySelector('.practice-feedback')?.textContent).toContain('已判为正确');
+  expect(container.querySelector('.practice-feedback')).toBeNull();await click('确认答案');expect(container.querySelector('.practice-feedback')?.querySelector('.original-verdict h3')?.textContent).toBe('正确');
 });
-it('keeps correctness visible but conceals the answer and explanation when automatic expansion is off',async()=>{
-  stored.session.mode='practice';stored.questions[0]={...q,kind:'single',answer:'A'};await render('knowledge');await click('更多');
-  await act(async()=>{(document.querySelector('input[aria-label="自动展开解析"]') as HTMLInputElement).click();});await click('关闭更多设置');
+it('opens the answer reference and offers single-question practice after a wrong answer', async () => {
+  const reference = { materialId: 'lesson', name: '时态讲义.txt', page: 2, snippet: 'since 引出动作起点', location: 'paragraph' as const };
+  stored.session.mode = 'practice';
+  stored.questions[0] = { ...q, kind: 'single', answer: 'A', answerSource:'supplement', answerRefs: [reference] };
+  const onSource = vi.fn(), onReviewVariant = vi.fn();
+  await act(async () => root.render(<OriginalPracticeCenter courseId="c" materials={materials} context="paper" onSource={onSource} onReviewVariant={onReviewVariant}/>));
+  expect(container.textContent).not.toContain('练一道同类题');
+  expect(container.textContent).not.toContain(reference.snippet);
+  await act(async () => container.querySelector<HTMLInputElement>('input[value="B"]')!.click());
+  await click('定位原文答案');
+  expect(onSource).toHaveBeenCalledWith({...reference,practiceSource:{kind:'answer',number:'7'},anchor:{quote:reference.snippet}});
+  expect(container.querySelector('.original-verdict h3')?.textContent).toBe('错误');
+  await click('练一道同类题');
+  expect(onReviewVariant).toHaveBeenCalledWith(expect.objectContaining({ id: 'q1', materialId: 'm' }));
+  await tick();
+  expect(stored.session.results.q1).toMatchObject({ correct: false, answer: 'B' });
+});
+it('keeps the selected answer visible and updates the explanation through the setting',async()=>{
+  stored.session.mode='practice';
+  stored.questions[0]={...q,kind:'single',answer:'A',answerSource:'original',aiAlternative:{answer:'B',explanation:'AI 版本解析'}};
+  await render('knowledge');await click('更多');
+  await act(async()=>{(document.querySelector('input[aria-label="自动展开解析"]') as HTMLInputElement).click();});await act(async()=>document.querySelector<HTMLButtonElement>('[role=dialog] button[aria-label=关闭窗口]')!.click());
+  expect(container.querySelector('.original-solution-answer')).toBeNull();
   await act(async()=>{(container.querySelector('input[value="A"]') as HTMLInputElement).click();});
-  expect(container.querySelector('.practice-feedback')?.textContent).toContain('已判为正确');expect(container.textContent).not.toContain('答案解析秘密');await click('查看答案与解析');expect(container.textContent).toContain('答案解析秘密');
-  expect(JSON.parse(localStorage.getItem('lms.practice.preferences')!).autoExpand).toBe(false);
+  expect(container.querySelector('.practice-feedback')?.querySelector('.original-verdict h3')?.textContent).toBe('正确');
+  expect(container.querySelector('.original-solution-answer')?.textContent).toContain('参考答案资料提供A');
+  expect(button('自评正确')).toBeDefined();
+  expect(container.textContent).not.toContain('答案解析秘密');
+  await click('AI 参考答案');
+  expect(container.querySelector('.original-solution-answer')?.textContent).toContain('参考答案AI 生成B');
+  expect(container.textContent).not.toContain('AI 版本解析');
+  expect(container.textContent).toContain('AI 根据题目生成');
+  expect(container.querySelector('.original-answer-citations')).toBeNull();
+  expect([...container.querySelectorAll('button')].some(item=>item.textContent==='展开解析')).toBe(false);
+  await click('更多');
+  await act(async()=>document.querySelector<HTMLInputElement>('input[aria-label="自动展开解析"]')!.click());
+  await act(async()=>document.querySelector<HTMLButtonElement>('[role=dialog] button[aria-label=关闭窗口]')!.click());
+  expect(container.textContent).toContain('AI 版本解析');
+  await click('原文答案');
+  expect(container.textContent).toContain('答案解析秘密');
+  expect([...container.querySelectorAll('button')].some(item=>item.textContent==='收起解析')).toBe(false);
+  expect(container.querySelector('.original-solution-answer')?.textContent).toContain('参考答案资料提供A');
+  expect(JSON.parse(localStorage.getItem('lms.practice.preferences')!).autoExpand).toBe(true);
 });
 it('auto advances only a freshly correct answer after saving and supports staying on the question',async()=>{
   stored.session.mode='practice';stored.questions[0]={...q,kind:'single',answer:'A'};await render('knowledge');await click('更多');
-  await act(async()=>{(document.querySelector('input[aria-label="答对自动下一题"]') as HTMLInputElement).click();});await click('关闭更多设置');
+  await act(async()=>{(document.querySelector('input[aria-label="答对自动下一题"]') as HTMLInputElement).click();});await act(async()=>document.querySelector<HTMLButtonElement>('[role=dialog] button[aria-label=关闭窗口]')!.click());
   await act(async()=>{(container.querySelector('input[value="A"]') as HTMLInputElement).click();});await tick();expect(button('停留本题')).toBeDefined();
   await act(async()=>{await vi.advanceTimersByTimeAsync(3000);});expect(container.querySelector('.original-paper h2')?.textContent).toBe('第 8 题');await click('上一题');await act(async()=>{await vi.advanceTimersByTimeAsync(4000);});expect(container.querySelector('.original-paper h2')?.textContent).toBe('第 7 题');
 });
@@ -129,6 +194,60 @@ it('hands in selected but unconfirmed answers and retains existing self-assessme
 });
 it('warns about unanswered questions before hand-in without classifying them as wrong',async()=>{
   await render();await click('交卷');expect(stored.session.submitted).toBe(false);expect(document.body.textContent).toContain('还有 2 题未答');await click('仍然交卷');await tick();expect(stored.session.submitted).toBe(true);expect(container.querySelector('.original-round-summary')?.textContent).toContain('未答 2');expect(container.querySelector('.original-round-summary')?.textContent).toContain('错题 0');
+});
+
+it('keeps the stable favorite action when a collection question has no live bank entry', async () => {
+  stored={...stored,context:'knowledge',collectionId:'collection',session:{...stored.session,mode:'practice'}};
+  const ordinaryFetch=global.fetch;
+  vi.stubGlobal('fetch',async(url:string,init?:RequestInit)=>{
+    if (url.startsWith('/api/question-banks')) return response({banks:[],configured:false});
+    if (url.startsWith('/api/practice-state')) {
+      if (init?.method==='PATCH') calls.push(JSON.parse(init.body as string));
+      return response({states:[]});
+    }
+    return ordinaryFetch(url,init);
+  });
+  await act(async()=>root.render(<PracticeStudyProvider courseId="c"><OriginalPracticeCenter courseId="c" materials={materials} context="knowledge" initialScope="scope" compactRound/></PracticeStudyProvider>));
+  expect(container.querySelector('.original-paper-tools')?.textContent).toContain('收藏题目');
+  expect(document.body.textContent).not.toContain('加入错题集');
+  await click('收藏题目');
+  expect(calls.at(-1)).toMatchObject({refs:[{engine:'original',questionId:'q1',materialId:'m'}],changes:{favorite:true}});
+});
+
+it('shows a collection exam solution only after the server grades hand-in', async () => {
+  const approved = {
+    ...q, kind:'single' as const, answer:'B', answerSource:'manual' as const,
+    explanation:'汇总核对后解析', aiAlternative:{answer:'A',explanation:'AI 参考解析'},
+  };
+  stored = {
+    ...stored, context:'knowledge', collectionId:'collection', solutionsWithheld:true,
+    questions:[{...approved,answer:'',answerSource:'none',explanation:'',aiAlternative:undefined}],
+    session:{...stored.session,ids:['q1']},
+  };
+  const ordinaryFetch=global.fetch;
+  let submit!:()=>void;
+  vi.stubGlobal('fetch',async(url:string,init?:RequestInit)=>{
+    const body=init?.body?JSON.parse(init.body as string):null;
+    if (body?.action!=='original-save'||!body.session.submitted) return ordinaryFetch(url,init);
+    await new Promise<void>(resolve=>{submit=resolve;});
+    stored={
+      ...stored, revision:stored.revision+1, solutionsWithheld:undefined,questions:[approved],
+      session:{...body.session,results:{q1:{answer:'B',correct:true,source:'manual'}}},
+    };
+    return response(stored);
+  });
+  await act(async()=>root.render(<OriginalPracticeCenter courseId="c" materials={materials} context="knowledge" initialScope="scope" initialCollectionId="collection" compactRound/>));
+  expect(calls.find(call=>call.action==='original-load')).toMatchObject({scope:'scope',collectionId:'collection'});
+  await act(async()=>container.querySelector<HTMLInputElement>('input[value="B"]')!.click());
+  await click('交卷');
+  expect(container.querySelector('.practice-feedback')).toBeNull();
+  expect(container.textContent).not.toContain('汇总核对后解析');
+  await act(async()=>submit());
+  expect(container.querySelector('[aria-label="本轮答题结果"]')).toBeTruthy();
+  await click('查看全部解析');
+  expect(container.querySelector('.practice-feedback')?.querySelector('.original-verdict h3')?.textContent).toBe('正确');
+  expect(container.querySelector('.original-solution-answer')?.textContent).toContain('参考答案我的修订B');
+  expect(container.textContent).toContain('汇总核对后解析');
 });
 
 it('opens a saved results dashboard after hand-in and allows returning to the answers',async()=>{
@@ -180,8 +299,20 @@ it('opens the requested mistake analysis even when automatic expansion is disabl
   localStorage.setItem('lms.practice.preferences',JSON.stringify({autoExpand:false}));
   stored.session={...stored.session,submitted:true,finished:true,answers:{q1:'AC',q2:'解释'},results:{q1:{answer:'AC',correct:true,source:'ai'},q2:{answer:'解释',correct:false,source:'self'}}};
   await render();await click('复盘错题（1）');
+  expect(container.querySelector('.original-round-summary')).toBeNull();
   expect(container.querySelector('.original-paper h2')?.textContent).toBe('第 8 题');
-  expect(container.querySelector('.original-solution')?.textContent).toContain('【解析】');
+  expect(container.querySelector('.original-round-solution')?.textContent).toContain('解析');
+});
+it('lets a submitted practice round choose the next mode from review settings',async()=>{
+  stored.session={...stored.session,mode:'practice',submitted:true,finished:true,answers:{q1:'B'},results:{q1:{answer:'B',correct:false,source:'self'}}};
+  await act(async()=>root.render(<OriginalPracticeCenter courseId="c" materials={materials} context="knowledge" initialScope="scope" compactRound/>));
+  await click('复盘错题（1）');
+  await click('更多');
+  expect(document.querySelector('select[aria-label="本轮模式"]')).toBeNull();
+  await chooseMode('重新练习模式','memorize');
+  expect(calls.some(call=>call.action==='original-restart')).toBe(false);
+  await click('重新练习并保留历史');
+  expect(calls.find(call=>call.action==='original-restart')).toMatchObject({scope:'scope',mode:'memorize'});
 });
 it('does not replay the celebration after a failed restart and recovery',async()=>{
   stored.session.answers={q1:'AC',q2:'我的解释'};
@@ -215,14 +346,14 @@ it.each([false,true])('cancels automatic advance when source comparison is opene
     return normal(url,init);
   });
   await render('knowledge');await act(async()=>{(container.querySelector('input[value="A"]') as HTMLInputElement).click();});
-  if(!pendingSave)await tick();await click('对照完整原文');
+  if(!pendingSave)await tick();await click('题目原文');
   await act(async()=>{release();await vi.advanceTimersByTimeAsync(4000);});
   expect(container.querySelector('.original-paper h2')?.textContent).toBe('第 7 题');
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain('完整原文对照');
   expect(container.querySelector('.original-countdown')).toBeNull();
 });
 it('disables answer sharing before exam hand-in and exposes text and image sharing',async()=>{
-  await render();await click('更多');await click('分享本题');const include=document.querySelector('input[aria-label="附带答案与解析"]') as HTMLInputElement;expect(include.disabled).toBe(true);expect(include.checked).toBe(false);expect(document.body.textContent).not.toContain('答案解析秘密');expect(button('复制文字')).toBeDefined();expect(button('保存题目图片')).toBeDefined();
+  await render();await act(async()=>container.querySelector<HTMLButtonElement>('button[aria-label=分享本题]')!.click());const include=document.querySelector('input[aria-label="附带答案与解析"]') as HTMLInputElement;expect(include.disabled).toBe(true);expect(include.checked).toBe(false);expect(document.body.textContent).not.toContain('答案解析秘密');expect(button('复制文字')).toBeDefined();expect(button('保存题目图片')).toBeDefined();
 });
 afterEach(async()=>{await act(async()=>root.unmount());container.remove();vi.useRealTimers();vi.unstubAllGlobals();});
 
@@ -241,10 +372,15 @@ it('keeps file practice inside one answer board with a connected answer sheet an
   const sheet=document.querySelector('[role="dialog"]');expect(sheet?.textContent).toContain('答题卡');expect(sheet?.textContent).not.toContain('答案解析秘密');
   await act(async()=>sheet!.querySelector<HTMLButtonElement>('[aria-label="第 8 题，未答"]')!.click());
   expect(container.querySelector('.original-paper h2')?.textContent).toBe('第 8 题');expect(document.querySelector('[role="dialog"]')).toBeNull();
-  await click('更多');await click('大');await click('关闭更多设置');
+  await click('更多');
+  const settings=document.querySelector('[role="dialog"]');
+  expect(settings?.getAttribute('aria-describedby')).toBeNull();
+  expect(settings?.textContent).not.toMatch(/分享本题|收藏题目|加入错题集|关闭更多设置/);
+  expect(settings?.querySelectorAll('[role=switch]')).toHaveLength(3);
+  await click('大');await act(async()=>document.querySelector<HTMLButtonElement>('[role=dialog] button[aria-label=关闭窗口]')!.click());
   expect(container.querySelector('.is-answer-board')?.classList.contains('practice-font-large')).toBe(true);
 });
-it('shows pending and in-flight answer saves in the compact board',async()=>{
+it('persists the answer without rendering save status or progress in the compact toolbar',async()=>{
   stored.context='knowledge';stored.session.mode='practice';stored.questions[0]={...q,kind:'single',answer:'A'};
   const normal=global.fetch;let finish!:()=>void;
   vi.stubGlobal('fetch',async(url:string,init?:RequestInit)=>{
@@ -254,29 +390,62 @@ it('shows pending and in-flight answer saves in the compact board',async()=>{
   });
   await act(async()=>root.render(<OriginalPracticeCenter courseId="c" materials={materials} context="knowledge" initialScope="scope" compactRound/>));
   await act(async()=>container.querySelector<HTMLInputElement>('input[value="A"]')!.click());
-  expect(container.querySelector('.answer-board-save')?.textContent).toBe('待保存');
-  await tick();expect(container.querySelector('.answer-board-save')?.textContent).toBe('保存中');
-  await act(async()=>finish());expect(container.querySelector('.answer-board-save')?.textContent).toBe('已保存');
+  const toolbar=container.querySelector('.original-paper-tools');
+  expect(toolbar?.textContent).not.toMatch(/待保存|保存中|已保存|1 \/ 2/);
+  await tick();
+  await act(async()=>finish());
+  expect(stored.session.answers.q1).toBe('A');
+  expect(toolbar?.textContent).not.toMatch(/待保存|保存中|已保存|1 \/ 2/);
 });
 it('replaces duplicate source links with one original-preview action after answering',async()=>{
-  const onSource=vi.fn();stored.session.mode='practice';stored.questions[0]={...q,kind:'single',answer:'A'};
+  const onSource=vi.fn();stored.session.mode='practice';stored.questions[0]={...q,kind:'single',answer:'A',answerSource:'original',answerRefs:[{materialId:'answer-doc',name:'答案.docx',page:2,location:'paragraph',snippet:'答案段落'}]};
   await act(async()=>root.render(<OriginalPracticeCenter courseId="c" materials={materials} context="knowledge" initialScope="scope" compactRound onSource={onSource}/>));
   expect(container.querySelector('.original-sources')).toBeNull();
   await act(async()=>container.querySelector<HTMLInputElement>('input[value="A"]')!.click());
   expect(container.querySelectorAll('.original-sources a')).toHaveLength(0);
-  await click('查看出处');
-  expect(onSource).toHaveBeenCalledWith(expect.objectContaining({materialId:'m',name:'题目.docx',page:4,location:'paragraph',snippet:q.sources[0].snippet}));
+  expect(container.querySelector('.original-feedback-source-actions button[aria-label=题目原文]')?.textContent).toBe('题目原文');
+  expect(container.querySelector('.original-feedback-tools')?.textContent).not.toContain('第 4 段');
+  await act(async()=>container.querySelector<HTMLButtonElement>('button[aria-label="题目原文"]')!.click());
+  expect(onSource).toHaveBeenCalledWith(expect.objectContaining({materialId:'m',name:'题目.docx',page:4,location:'paragraph',snippet:q.sources[0].snippet,practiceSource:{kind:'question',number:'7'},anchor:{quote:q.sources[0].snippet}}));
+  await click('定位原文答案');
+  expect(onSource).toHaveBeenLastCalledWith(expect.objectContaining({materialId:'answer-doc',practiceSource:{kind:'answer',number:'7'},anchor:{quote:'答案段落'}}));
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
 it('collapses objective answer overrides and saves the explicit manual judgment',async()=>{
   stored.session.mode='practice';stored.questions[0]={...q,kind:'single',answer:'A'};
   await act(async()=>root.render(<OriginalPracticeCenter courseId="c" materials={materials} context="knowledge" initialScope="scope" compactRound/>));
   await act(async()=>container.querySelector<HTMLInputElement>('input[value="A"]')!.click());
-  const assessment=container.querySelector<HTMLDetailsElement>('.original-assessment');expect(assessment).toBeTruthy();expect(assessment!.open).toBe(false);expect(assessment!.querySelector('summary')?.textContent).toBe('修改判定');
-  await act(async()=>{assessment!.open=true;});await click('还需练习');await tick();
+  const verdictImage=()=>container.querySelector('.original-verdict img');
+  expect(verdictImage()?.getAttribute('src')).toBe('/practice/verdict-correct.webp');
+  expect(verdictImage()?.getAttribute('alt')).toBe('');
+  const change=button('修改判定');
+  const controls=document.getElementById(change.getAttribute('aria-controls')??'');
+  expect(change.closest('.original-feedback-tools')).toBe(controls?.closest('.original-feedback-tools'));
+  expect(controls?.hasAttribute('inert')).toBe(true);
+  expect(change.closest('.original-feedback-source-actions')).toBeNull();
+  expect(change.getAttribute('aria-expanded')).toBe('false');
+  expect(container.querySelector('.original-assessment')).toBeNull();
+  await click('修改判定');
+  expect(controls?.hasAttribute('inert')).toBe(false);
+  await click('还需练习');await tick();
   expect(stored.session.results.q1).toMatchObject({answer:'A',correct:false,source:'self'});
   expect(stored.questions[0].answer).toBe('A');
-  expect([...assessment!.querySelectorAll('button')].find(button=>button.textContent==='还需练习')?.getAttribute('aria-pressed')).toBe('true');
+  expect(verdictImage()?.getAttribute('src')).toBe('/practice/verdict-incorrect.webp');
+  expect(change.getAttribute('aria-expanded')).toBe('false');
+  expect(controls?.hasAttribute('inert')).toBe(true);
+  expect(document.activeElement).toBe(change);
+  await click('修改判定');
+  const wrong=button('还需练习');
+  expect(wrong.getAttribute('aria-pressed')).toBe('true');
+  await act(async()=>wrong.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})));
+  expect(change.getAttribute('aria-expanded')).toBe('false');
+  expect(document.activeElement).toBe(change);
+  await click('修改判定');
+  await click('暂不确定');await tick();
+  expect(stored.session.results.q1.correct).toBeNull();
+  expect(container.querySelector('.original-verdict h3')?.textContent).toBe('待核对');
+  expect(verdictImage()?.getAttribute('src')).toBe('/practice/verdict-pending.webp');
+  expect(change.getAttribute('aria-expanded')).toBe('false');
 });
 it('shows explanatory self-assessment for subjective answers and supports pending review',async()=>{
   stored.session.mode='practice';stored.session.index=1;
@@ -291,6 +460,29 @@ it.each(['paper','knowledge'] as const)('switches current %s drafts after saving
   const normal=global.fetch;vi.stubGlobal('fetch',async(url:string,init?:RequestInit)=>{const body=init?.body?JSON.parse(init.body as string):null;if(body?.action==='original-mode'){calls.push(body);const previous=stored;stored={...stored,revision:stored.revision+1,rounds:[{id:'old-mode',createdAt:'2026-09-30',questions:stored.questions,session:stored.session}],session:{...stored.session,mode:body.mode,results:{}}};expect(body.revision).toBe(previous.revision);return response(stored);}return normal(url,init);});
   await render(context);await click('下一题');await click('更多');await chooseMode('本轮模式','exam');
   expect(stored.session.answers.q1).toBe('A');expect(stored.session.index).toBe(1);expect(calls.find(c=>c.action==='original-mode')?.revision).toBe(4);expect(container.textContent).not.toContain('主观参考');await click('第 1 轮');expect(document.body.textContent).not.toContain('答案解析秘密');
+});
+it.each(['single','judge'] as const)('confirms a retained %s answer after switching from exam to practice',async(kind)=>{
+  const drafted=kind==='single'?'A':'对';
+  stored.questions[0]={...q,kind,answer:drafted};
+  const normal=global.fetch;
+  vi.stubGlobal('fetch',async(url:string,init?:RequestInit)=>{
+    const body=init?.body?JSON.parse(init.body as string):null;
+    if(body?.action!=='original-mode')return normal(url,init);
+    expect(body.revision).toBe(4);
+    expect(stored.session.answers.q1).toBe(drafted);
+    stored={...stored,revision:5,session:{...stored.session,roundId:'practice-round',mode:body.mode,results:{}}};
+    return response(stored);
+  });
+  await render();
+  await act(async()=>container.querySelector<HTMLInputElement>(`input[value="${drafted}"]`)!.click());
+  expect(container.querySelector('.practice-feedback')).toBeNull();
+  await click('更多');
+  await chooseMode('本轮模式','practice');
+  expect(container.querySelector<HTMLInputElement>(`input[value="${drafted}"]`)?.checked).toBe(true);
+  await click('确认答案');
+  await tick();
+  expect(stored.session.results.q1).toMatchObject({answer:drafted,correct:true});
+  expect(container.querySelector('.original-verdict h3')?.textContent).toBe('正确');
 });
 it('generates consented current-round variants and retries only append with saved revision and unchanged progress',async()=>{
   stored.context='knowledge';stored.session.mode='practice';let fails=true;
@@ -321,8 +513,9 @@ it('limits standalone variant selection to five while original selection remains
 
 it('restores a round and hides all answers, explanations and source snippets before whole-paper submission',async()=>{
   await render();expect(container.textContent).toContain('共同材料：完整段落');expect(container.textContent).toContain('第 7 题');
+  expect(container.textContent).not.toContain('交卷前只保存答案');
   expect(container.textContent).not.toContain('答案解析秘密');expect(container.textContent).not.toContain('绝不能提前显示');expect(container.querySelector('a[href="/api/files/m"]')).toBeNull();
-  await handInRound();await click('查看全部解析');expect(container.textContent).toContain('答案解析秘密');expect(container.textContent).toContain('待自评');expect(container.querySelector('.practice-feedback a[href="/api/files/m"]')).not.toBeNull();
+  await handInRound();await click('查看全部解析');expect(container.textContent).toContain('答案解析秘密');expect(container.querySelector('.original-verdict h3')?.textContent).toBe('待核对');expect(container.querySelector('.practice-feedback a[href="/api/files/m"]')).not.toBeNull();
   await tick();expect(stored.session.results.q1.correct).toBeNull();expect(stored.session.results.q2.correct).toBeNull();expect(stored.session.submitted).toBe(true);
 });
 
@@ -492,7 +685,7 @@ it('opens grouped full Word source only on deliberate post-submission comparison
   const normal=global.fetch,reads:string[]=[];
   vi.stubGlobal('fetch',async(url:string,init?:RequestInit)=>{if(url.includes('/extraction')){reads.push(url);return response({result:{state:'complete',pages:[{page:1,text:'阅读材料第一段全文',method:'docx-text',state:'extracted',warnings:[]},{page:4,text:'7. 原题的完整开头',method:'docx-text',state:'extracted',warnings:[]},{page:5,text:'跨段选项与题目后半部分',method:'docx-text',state:'extracted',warnings:[]},{page:6,text:'原文件参考答案秘密',method:'docx-text',state:'extracted',warnings:[]}]}});}return normal(url,init);});
   await render();expect(reads).toHaveLength(0);expect(document.body.textContent).not.toContain('原文件参考答案秘密');expect(container.querySelector('a[href="/api/files/m"]')).toBeNull();await handInRound();await click('查看全部解析');const link=container.querySelector('a[href="/api/files/m"]');expect(link?.textContent).toContain('第 4 段');
-  await click('对照完整原文');expect(reads).toEqual(['/api/materials/m/extraction']);expect(document.body.textContent).toContain('阅读材料第一段全文');expect(document.body.textContent).toContain('跨段选项与题目后半部分');expect(document.body.textContent).toContain('原文件参考答案秘密');expect(document.querySelector('[data-source-current="true"]')?.textContent).toContain('跨段选项与题目后半部分');
+  await click('题目原文');expect(reads).toEqual(['/api/materials/m/extraction']);expect(document.body.textContent).toContain('阅读材料第一段全文');expect(document.body.textContent).toContain('跨段选项与题目后半部分');expect(document.body.textContent).toContain('原文件参考答案秘密');expect(document.querySelector('[data-source-current="true"]')?.textContent).toContain('跨段选项与题目后半部分');
 });
 
 it.each([{name:'原题.txt',location:'paragraph' as const,label:'第 4 段'},{name:'原题.pptx',location:'slide' as const,label:'第 4 张幻灯片'}])('does not invent a PDF page anchor for $name',async({name,location,label})=>{
@@ -540,7 +733,7 @@ it('recovers a lost background-sync response before saving the new local answer'
   expect(attempts).toBe(2);expect(stored.session.answers.q1).toBe('B');expect(container.textContent).not.toContain('同步连接暂时中断');expect(stored.session.roundId).toBe('round');
 });
 it('hides answer citations before exam hand-in and keeps source quotes separate from the stem',async()=>{
-  stored.questions[0]={...q,answerRefs:[{materialId:'answers-file',name:'独立答案.docx',page:4,location:'paragraph',snippet:'原答案的保密摘录'}]};
+  stored.questions[0]={...q,answerSource:'original',answerRefs:[{materialId:'answers-file',name:'独立答案.docx',page:4,location:'paragraph',snippet:'原答案的保密摘录'}]};
   await render();expect(container.textContent).not.toContain('原答案的保密摘录');expect(container.querySelector('.original-answer-citations')).toBeNull();
   await click('交卷');await click('仍然交卷');await tick();await click('查看全部解析');expect(container.querySelector('.original-answer-citations')?.textContent).toContain('原答案的保密摘录');expect(container.querySelector('.original-answer-citations a')?.getAttribute('href')).toContain('answers-file');
 });

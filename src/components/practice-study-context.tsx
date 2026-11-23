@@ -24,7 +24,7 @@ export function PracticeStudyProvider({ courseId, children }: { courseId: string
   return <Study.Provider value={{ states, loading, error, change, reload }}>{children}</Study.Provider>;
 }
 export const usePracticeStudy = () => useContext(Study);
-export function QuestionStudyControls({ question, editable = false, primaryAction }: { question: QuestionRef; editable?: boolean; primaryAction?: ReactNode }) {
+export function QuestionStudyControls({ question, editable = false, canMarkWrong = true, primaryAction }: { question: QuestionRef; editable?: boolean; canMarkWrong?: boolean; primaryAction?: ReactNode }) {
   const study = usePracticeStudy(), key = questionRefKey(question), state = study?.states.find(s => s.key === key);
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [note, setNote] = useState(state?.note ?? ''), [tags, setTags] = useState(state?.tags.join('，') ?? '');
   const [reviewOpen, setReviewOpen] = useState(false), reviewId = useId();
@@ -38,7 +38,7 @@ export function QuestionStudyControls({ question, editable = false, primaryActio
     <div className="question-study-buttons">
       {primaryAction}
       <Button size="sm" variant="ghost" disabled={busy || study.loading || !!study.error} aria-pressed={state?.favorite ?? false} onClick={() => void change({ favorite: !state?.favorite })}><Bookmark size={15} fill={state?.favorite ? 'currentColor' : 'none'}/>{state?.favorite ? '已收藏' : '收藏题目'}</Button>
-      <Button size="sm" variant="ghost" disabled={busy || study.loading || !!study.error} aria-pressed={state?.manualWrong ?? false} onClick={() => void change({ manualWrong: !state?.manualWrong })}><RotateCw size={15}/>{state?.manualWrong ? '已加入错题' : '加入错题集'}</Button>
+      {canMarkWrong&&<Button size="sm" variant="ghost" disabled={busy || study.loading || !!study.error} aria-pressed={state?.manualWrong ?? false} onClick={() => void change({ manualWrong: !state?.manualWrong })}><RotateCw size={15}/>{state?.manualWrong ? '已加入错题' : '加入错题集'}</Button>}
       {editable && <Button size="sm" variant="ghost" disabled={busy || study.loading} onClick={() => void change({ consolidated: true })}><Check size={15}/>标记已巩固</Button>}
       {editable && <Button size="sm" variant="ghost" aria-expanded={reviewOpen} aria-controls={reviewId} onClick={() => setReviewOpen(open => !open)}><PencilLine size={14}/>标签与复盘笔记{state?.note ? ' · 已记录' : ''}</Button>}
       {busy && <LoaderCircle size={15} className="spin" aria-label="正在保存学习状态"/>}

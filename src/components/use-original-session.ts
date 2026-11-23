@@ -33,7 +33,12 @@ export function useOriginalSession(initial:OriginalSessionData,courseId:string) 
         try {
           if(active.current)setMessage('正在保存到本机…');
           const result=await originalRequest({action:'original-save',courseId,scope:snapshot.scope,revision:snapshot.revision,session:snapshot.session});
-          saved.current=content;latest.current={...latest.current,revision:result.revision,rounds:result.rounds};
+          if(snapshot.solutionsWithheld&&snapshot.session.submitted){
+            saved.current=JSON.stringify(result.session);
+            latest.current={...result,session:latest.current.session===snapshot.session?result.session:latest.current.session};
+          }else{
+            saved.current=content;latest.current={...latest.current,revision:result.revision,rounds:result.rounds};
+          }
           if(active.current){setData(latest.current);setMessage('已保存到本机数据库');}
         }catch(e){blocked.current=true;if(active.current)setError(e instanceof Error?e.message:'保存失败，请保留本页答案。');return false;}
       }

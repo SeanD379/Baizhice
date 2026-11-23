@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { Section } from './types';
+import type { Extraction } from './extraction-types';
 
-export type SourcePage = { materialId:string; name:string; page:number; text:string; extractionHash:string; method:'pdf-text'|'local-ocr'|'docx-text'|'pptx-text'|'text'; warnings:string[]; chapter?:string };
+export type SourcePage = { materialId:string; name:string; page:number; text:string; extractionHash:string; method:Extraction['pages'][number]['method']; warnings:string[]; chapter?:string };
 export type GenerationPreview = { id:string; courseId:string; expectedVersionId:string|null; sections:Section[]; warnings:string[]; model:string; createdAt:string };
 export type GenerationSources = { configured:boolean; model:string; pages:SourcePage[]; unavailable:string[] };
 export const hashContent=(text:string)=>createHash('sha256').update(text).digest('hex');

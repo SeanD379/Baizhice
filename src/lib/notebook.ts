@@ -16,7 +16,8 @@ export function referenceOriginLabel(generation: Section['generation']): string 
 export function notebookOriginLabel(origin: NotebookOrigin): string { return origin.kind === 'ai' || origin.generation ? `${contentOriginLabel(origin.generation)}${origin.label.includes('个人修订') ? ' · 个人修订' : ''}` : origin.label; }
 export type KnowledgePage = { id: string; title: string; chapterId: string | null; doc: RichNode };
 export type CapturedNote = { id: string; title: string; doc: RichNode; createdAt: string };
-export type NotebookDocument = { paperType?: 'blank' | 'ruled' | 'grid'; chapters: { id: string; title: string }[]; pages: KnowledgePage[]; inbox: CapturedNote[]; trash: (KnowledgePage & { deletedAt: string })[] };
+export type NotebookChapter = { id: string; title: string; parentId?: string | null };
+export type NotebookDocument = { paperType?: 'blank' | 'ruled' | 'grid'; ungrouped?: { title?: string; position?: number }; chapters: NotebookChapter[]; pages: KnowledgePage[]; inbox: CapturedNote[]; trash: (KnowledgePage & { deletedAt: string })[] };
 export type NotebookData = { courseId: string; revision: number; document: NotebookDocument; updatedAt: string };
 export type NotebookHistory = { id: string; summary: string; createdAt: string };
 export const emptyNotebook = (): NotebookDocument => ({ chapters: [], pages: [], inbox: [], trash: [] });
@@ -206,6 +207,6 @@ export function searchNotebook(document: NotebookDocument, query: string) {
   return document.pages.flatMap(page => {
     const text = richText(page.doc), position = text.toLocaleLowerCase().indexOf(needle);
     if (!page.title.toLocaleLowerCase().includes(needle) && position < 0) return [];
-    return [{ page, chapter: document.chapters.find(chapter => chapter.id === page.chapterId)?.title ?? '未分类', snippet: text.slice(Math.max(0, position - 24), Math.max(0, position - 24) + 100) }];
+    return [{ page, chapter: document.chapters.find(chapter => chapter.id === page.chapterId)?.title ?? document.ungrouped?.title ?? '未分类', snippet: text.slice(Math.max(0, position - 24), Math.max(0, position - 24) + 100) }];
   });
 }

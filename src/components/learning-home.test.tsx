@@ -48,6 +48,23 @@ it('enables send for text-only questions and keeps quick tasks in the composer',
   expect(vi.mocked(fetch)).toHaveBeenCalledWith('/api/chat', expect.objectContaining({ method: 'POST' }));
 });
 
+it('selects a course handout before sending a sourced question', async () => {
+  const material = { id: 'handout', courseId: 'course', name: '古诗讲义.txt', status: 'extracted', createdAt: '2026-11-20', excluded: false };
+  await act(async () => root.render(<LearningHome {...props} materials={[material]}/>));
+  const quick = [...container.querySelectorAll('button')].find(button => button.textContent === '根据资料出题')!;
+  await act(async () => quick.click());
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain('选择出题资料');
+  await act(async () => (dialog.querySelector('input[type="checkbox"]') as HTMLInputElement).click());
+  await act(async () => ([...dialog.querySelectorAll('button')].find(button => button.textContent === '使用所选资料')!).click());
+  expect(container.textContent).toContain('古诗讲义.txt');
+  expect(container.querySelector('textarea')?.value).toContain('根据这份资料');
+  await act(async () => (container.querySelector('button[aria-label="发送消息"]') as HTMLButtonElement).click());
+  const sent = vi.mocked(fetch).mock.calls.find(([url, init]) => url === '/api/chat' && init?.method === 'POST');
+  expect(JSON.parse(String(sent?.[1]?.body)).materialIds).toEqual(['handout']);
+  expect(vi.mocked(fetch).mock.calls.some(([url]) => url === '/api/materials')).toBe(false);
+});
+
 it('keeps module navigation out of the empty chat home', async () => {
   await act(async () => root.render(<LearningHome {...props} />));
   expect(container.textContent).not.toContain('选择已有资料');

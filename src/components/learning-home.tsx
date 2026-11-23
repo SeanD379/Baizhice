@@ -4,15 +4,19 @@ import { workspaceFetch } from '@/lib/workspace-storage';
 import { type ChangeEvent, type DragEvent, type FormEvent, useEffect, useRef, useState } from 'react';
 import { BookOpen, Bot, Copy, FileText, History, ListChecks, LoaderCircle, PencilLine, Plus, UserRound } from 'lucide-react';
 import { Button } from './ui/button';
+import { Modal } from './ui/modal';
 import { Markdown } from './markdown';
 import { CaptureButton } from './notebook-context';
 import PromptBar from './react-bits/PromptBar';
 import { ChatThinking, type ChatRun } from './chat-thinking';
 import { useAppReducedMotion, useUserPreferences } from './user-preferences';
-import type { ChatAttachment, ChatMessage, ConversationSummary } from '@/lib/types';
+import type { ChatAttachment, ChatMessage, ConversationSummary, Material } from '@/lib/types';
 
 type LearningHomeProps = {
   courseId: string;
+  materials?: Pick<Material, 'id' | 'courseId' | 'name' | 'status' | 'createdAt' | 'excluded' | 'conflictResolution' | 'extracting' | 'hasExtractedText'>[];
+  onOpenLibrary?: () => void;
+  onRefreshMaterials?: () => Promise<unknown>;
   initialConversationId: string | null;
   conversations: ConversationSummary[];
   onConversationsChange: (conversations: ConversationSummary[]) => void;
@@ -25,15 +29,25 @@ type LearningHomeProps = {
 const quickActions = [
   { label: '解释一个概念', prompt: '请结合这门课的资料，解释一个我正在学习的概念。', icon: BookOpen },
   { label: '整理重点', prompt: '帮我整理这门课当前最重要的复习重点。', icon: FileText },
-  { label: '根据资料出题', prompt: '请根据我的课程资料，围绕需要巩固的知识点出几道练习题。', icon: ListChecks },
 ];
-const chatSources = [{ key: 'files', name: '添加资料', description: '从本机选择课程资料', icon: <FileText size={15}/>, attach: true }];
+const chatSources = [
+  { key: 'library', name: '从我的资料选择', icon: <BookOpen size={15}/>, attach: true },
+  { key: 'files', name: '添加本机文件', icon: <FileText size={15}/>, attach: true },
+];
+const maxAttachments = 20;
+
+function sourceStatus(material: NonNullable<LearningHomeProps['materials']>[number]) {
+  if (material.excluded || material.conflictResolution === 'paused') return '已暂停使用';
+  if (material.status === 'review' || material.conflictResolution) return '待核对';
+  if (material.extracting) return '正在识别';
+  return material.status === 'extracted' || material.hasExtractedText ? '' : '还未识别文字';
+}
 const noChatPickers: [] = [];
 
 async function readResponse<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await workspaceFetch(url, init);
   const body = await response.json().catch(() => ({ error: '服务暂时不可用，请稍后重试。' }));
-  if (!response.ok) throw new Error(body.error ?? '操作失败，请稍后重试。');
+  if (!response.ok) throw Object.assign(new Error(body.error ?? '操作失败，请稍后重试。'), { invalidMaterialIds: body.invalidMaterialIds });
   return body;
 }
 
@@ -46,13 +60,18 @@ function MessageAttachments({ attachments, label }: { attachments: ChatAttachmen
   return <div className="chat-message-files"><span>{label}</span>{attachments.map(file => <span key={`${file.materialId ?? file.name}-${file.name}`}><FileText size={13}/>{file.name}</span>)}</div>;
 }
 
-export function LearningHome({ courseId, initialConversationId, conversations, onConversationsChange, onSelectConversation, onOpenHistory, historyOpen = false, onPendingChange }: LearningHomeProps) {
+export function LearningHome({ courseId, materials = [], onOpenLibrary, onRefreshMaterials, initialConversationId, conversations, onConversationsChange, onSelectConversation, onOpenHistory, historyOpen = false, onPendingChange }: LearningHomeProps) {
   const { preferences } = useUserPreferences();
   const reducedMotion = useAppReducedMotion();
   const [conversationId, setConversationId] = useState(initialConversationId);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState('');
   const [files, setFiles] = useState<File[]>([]);
+  const [selectedSources, setSelectedSources] = useState<ChatAttachment[]>([]);
+  const [picker, setPicker] = useState<'quiz' | 'chat' | null>(null);
+  const [checkedIds, setCheckedIds] = useState<string[]>([]);
+  const [sourceRequired, setSourceRequired] = useState(false);
+  const [invalidIds, setInvalidIds] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -65,15 +84,38 @@ export function LearningHome({ courseId, initialConversationId, conversations, o
   const chatContext = useRef({ courseId, conversationId: initialConversationId });
   const fileInput = useRef<HTMLInputElement>(null);
   const composer = useRef<HTMLFormElement>(null);
+  const pickerFocus = useRef<HTMLElement | null>(null);
   const editInput = useRef<HTMLTextAreaElement>(null);
   const threadEnd = useRef<HTMLDivElement>(null);
-  const pending = !!(draft.trim() || files.length || editingId || busy);
+  const courseSources = materials.filter(item => item.courseId === courseId).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const attachmentCount = selectedSources.length + files.length;
+  const pending = !!(draft.trim() || attachmentCount || editingId || busy);
+
+  function openPicker(mode: 'quiz' | 'chat') {
+    pickerFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setCheckedIds(selectedSources.flatMap(source => source.materialId ? [source.materialId] : []));
+    setPicker(mode);
+    void onRefreshMaterials?.().then(() => setInvalidIds([]), () => {});
+  }
+
+  function confirmSources() {
+    const sources = courseSources.filter(item => checkedIds.includes(item.id) && !sourceStatus(item) && !invalidIds.includes(item.id));
+    if (!sources.length) return;
+    setSelectedSources(sources.map(({ id, name }) => ({ materialId: id, name })));
+    if (picker === 'quiz') {
+      setSourceRequired(true);
+      setDraft(current => current.trim() ? current : `请根据${sources.length === 1 ? '这份资料' : '这些资料'}出几道练习题。`);
+    }
+    setError('');
+    setPicker(null);
+    pickerFocus.current = composer.current?.querySelector('textarea') ?? null;
+  }
   useEffect(() => { onPendingChange?.(pending); return () => onPendingChange?.(false); }, [pending, onPendingChange]);
 
   useEffect(() => {
     if (chatContext.current.courseId !== courseId || chatContext.current.conversationId !== initialConversationId) {
       requestSequence.current++;
-      setRuns([]); setBusy(false); setFiles([]); setDraft(''); setError(''); setMessages([]);
+      setRuns([]); setBusy(false); setFiles([]); setSelectedSources([]); setInvalidIds([]); setPicker(null); setSourceRequired(false); setDraft(''); setError(''); setMessages([]);
     }
     chatContext.current = { courseId, conversationId: initialConversationId };
     setConversationId(initialConversationId);
@@ -108,8 +150,15 @@ export function LearningHome({ courseId, initialConversationId, conversations, o
   function addFiles(nextFiles: FileList | File[]) {
     if (busy || editingId || loadingHistory) return;
     const selected = Array.from(nextFiles);
-    setFiles(current => [...current, ...selected.filter(file => !current.some(existing => existing.name === file.name && existing.size === file.size))]);
-    setError('');
+    const combined = [...files];
+    for (const file of selected) {
+      if (!combined.some(existing => existing.name === file.name && existing.size === file.size)) combined.push(file);
+    }
+    const remaining = maxAttachments - selectedSources.length;
+    const next = combined.slice(0, remaining);
+    setFiles(next);
+    if (sourceRequired && next.length) setDraft(current => current.trim() ? current : `请根据${next.length + selectedSources.length === 1 ? '这份资料' : '这些资料'}出几道练习题。`);
+    setError(combined.length > remaining ? '每次最多添加 20 份资料，请减少附件后再试。' : '');
   }
 
   function handleSelect(event: ChangeEvent<HTMLInputElement>) {
@@ -155,26 +204,33 @@ export function LearningHome({ courseId, initialConversationId, conversations, o
 
   async function submit(event?: FormEvent) {
     event?.preventDefault();
-    if (busy || editingId || loadingHistory || (!draft.trim() && !files.length)) return;
+    if (busy || editingId || loadingHistory || (!draft.trim() && !attachmentCount)) return;
+    if (sourceRequired && !attachmentCount) {
+      setError('请先选择用于出题的资料。');
+      openPicker('quiz');
+      return;
+    }
     const runId = beginRun();
-    const text = draft.trim() || '请帮我整理这些资料。';
+    const text = draft.trim() || (sourceRequired ? '请根据所选资料出几道练习题。' : '请帮我整理这些资料。');
     const temporaryId = `pending-${Date.now()}`;
     setBusy(true);
     setError('');
-    let attachments: ChatAttachment[] = files.map(file => ({ name: file.name }));
+    let attachments: ChatAttachment[] = [...selectedSources, ...files.map(file => ({ name: file.name }))];
     setMessages(current => [...current, { ...localMessage('user', text, attachments), id: temporaryId }]);
     setDraft('');
     setFiles([]);
+    setSelectedSources([]);
+    setSourceRequired(false);
     try {
       if (files.length) {
-        attachments = [];
+        attachments = [...selectedSources];
         for (const file of files) {
           attachments.push(await uploadFile(file, runId));
           if (runId !== requestSequence.current) return;
         }
       }
       advanceRun(runId, '等待 AI 回答', '等待 AI 回答…');
-      const result = await readResponse<{ conversation: { id: string }; userMessage: ChatMessage; assistantMessage: ChatMessage; conversations: ConversationSummary[] }>('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ courseId, conversationId, message: text, materialIds: attachments.flatMap(file => file.materialId ? [file.materialId] : []) }) });
+      const result = await readResponse<{ conversation: { id: string }; userMessage: ChatMessage; assistantMessage: ChatMessage; conversations: ConversationSummary[] }>('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ courseId, conversationId, message: text, materialIds: [...new Set(attachments.flatMap(file => file.materialId ? [file.materialId] : []))] }) });
       if (runId !== requestSequence.current) return;
       finishRun(runId, result.assistantMessage.status === 'error' ? 'error' : 'done', result.assistantMessage.id);
       chatContext.current = { courseId, conversationId: result.conversation.id };
@@ -184,7 +240,14 @@ export function LearningHome({ courseId, initialConversationId, conversations, o
       setMessages(current => [...current.filter(message => message.id !== temporaryId), result.userMessage, result.assistantMessage]);
     } catch (reason) {
       if (runId !== requestSequence.current) return;
-      const message = reason instanceof Error ? reason.message : '这次回答没有完成，请稍后重试。';
+      const rejected: string[] = reason && typeof reason === 'object' && 'invalidMaterialIds' in reason && Array.isArray(reason.invalidMaterialIds) ? reason.invalidMaterialIds : [];
+      const rejectedNames = selectedSources.filter(source => source.materialId && rejected.includes(source.materialId)).map(source => source.name);
+      const message = rejectedNames.length && !(reason instanceof Error && rejectedNames.every(name => reason.message.includes(name))) ? `这些资料当前无法使用：${rejectedNames.join('、')}。请重新选择资料。` : reason instanceof Error ? reason.message : '这次回答没有完成，请稍后重试。';
+      setDraft(draft);
+      setFiles(files);
+      setSelectedSources(selectedSources.filter(source => !source.materialId || !rejected.includes(source.materialId)));
+      setInvalidIds(current => [...new Set([...current, ...rejected])]);
+      setSourceRequired(sourceRequired || !!rejected.length);
       const failedMessage = localMessage('assistant', message, [], 'error');
       finishRun(runId, 'error', failedMessage.id);
       setMessages(current => [...current.filter(item => item.id !== temporaryId), failedMessage]);
@@ -227,6 +290,8 @@ export function LearningHome({ courseId, initialConversationId, conversations, o
     setMessages([]);
     setDraft('');
     setFiles([]);
+    setSelectedSources([]);
+    setSourceRequired(false);
     setError('');
     setEditingId(null);
     onSelectConversation(null);
@@ -271,16 +336,38 @@ export function LearningHome({ courseId, initialConversationId, conversations, o
 
     {error && <p className="chat-error" role="alert">{error}</p>}
     <form ref={composer} className={`chat-composer chat-composer-redesign ${dragging ? 'is-dragging' : ''}`} onSubmit={submit} onDragOver={event => { event.preventDefault(); if (!busy && !editingId && !loadingHistory) setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={handleDrop}>
-      <PromptBar value={draft} onValueChange={setDraft} attachmentNames={files.map(file => file.name)} sendShortcut={preferences.sendShortcut}
-        onRemoveAttachment={index => setFiles(current => current.filter((_, i) => i !== index))}
-        disabled={busy || !!editingId || loadingHistory} busy={busy} onSend={() => void submit()} onAttach={() => fileInput.current?.click()}
+      <PromptBar value={draft} onValueChange={value => { setDraft(value); if (!value.trim()) setSourceRequired(false); }} attachmentNames={[...selectedSources.map(file => file.name), ...files.map(file => file.name)]} sendShortcut={preferences.sendShortcut}
+        onRemoveAttachment={index => index < selectedSources.length ? setSelectedSources(current => current.filter((_, i) => i !== index)) : setFiles(current => current.filter((_, i) => i !== index - selectedSources.length))}
+        disabled={busy || !!editingId || loadingHistory} busy={busy} onSend={() => void submit()} onAttach={key => { if (key === 'library') openPicker('chat'); else fileInput.current?.click(); }}
         sources={chatSources} commands={noChatPickers} models={noChatPickers} efforts={noChatPickers}
         width={720} radius={16} background="var(--chat-input)" color="var(--chat-ink)" menuBackground="var(--chat-menu)"
-        inputLabel="学习问题或资料处理要求" placeholder={files.length ? '告诉 AI 如何处理这些资料…' : '问 AI、粘贴内容，或把资料拖到这里…'}
-        hint={busy ? '正在处理，请稍候…' : editingId ? '先完成或取消上方的修改' : files.length ? `已添加 ${files.length} 份资料` : preferences.sendShortcut === 'mod-enter' ? 'Ctrl / ⌘ + Enter 发送 · Enter 换行' : 'Enter 发送 · Shift + Enter 换行'}/>
+        inputLabel="学习问题或资料处理要求" placeholder={attachmentCount ? '告诉 AI 如何处理这些资料…' : '问 AI、粘贴内容，或把资料拖到这里…'}
+        hint={busy ? '正在处理，请稍候…' : editingId ? '先完成或取消上方的修改' : attachmentCount ? `已添加 ${attachmentCount} 份资料` : preferences.sendShortcut === 'mod-enter' ? 'Ctrl / ⌘ + Enter 发送 · Enter 换行' : 'Enter 发送 · Shift + Enter 换行'}/>
       <input ref={fileInput} type="file" hidden multiple accept=".pdf,.png,.jpg,.jpeg,.docx,.pptx,.txt" onChange={handleSelect}/>
-      <p className="chat-privacy"><span>点击发送后，问题和你选择的资料会提交给 AI 助手</span></p>
     </form>
-    {isEmpty && <div className="chat-quick-actions">{quickActions.map(({ label, prompt, icon: Icon }) => <button type="button" key={label} onClick={() => { setDraft(prompt); composer.current?.querySelector('textarea')?.focus(); }}><Icon size={15}/>{label}</button>)}</div>}
+    {isEmpty && <div className="chat-quick-actions">
+      {quickActions.map(({ label, prompt, icon: Icon }) => <button type="button" key={label} onClick={() => { setSourceRequired(false); setDraft(prompt); composer.current?.querySelector('textarea')?.focus(); }}><Icon size={15}/>{label}</button>)}
+      <button type="button" onClick={() => openPicker('quiz')}><ListChecks size={15}/>根据资料出题</button>
+    </div>}
+    <Modal open={!!picker} onOpenChange={open => { if (!open) setPicker(null); }} onCloseAutoFocus={event => {
+      event.preventDefault();
+      (pickerFocus.current?.isConnected ? pickerFocus.current : composer.current?.querySelector('textarea'))?.focus();
+    }} title={picker === 'quiz' ? '选择出题资料' : '从我的资料选择'} description="选择本次对话要使用的当前课程资料。">
+      {courseSources.length ? <div className="review-source-list">
+        {courseSources.map(item => {
+          const status = sourceStatus(item) || (invalidIds.includes(item.id) ? '资料已失效，请在详情核对' : '');
+          const checked = !status && checkedIds.includes(item.id);
+          return <label className={status ? 'is-unavailable' : undefined} key={item.id}>
+            <input type="checkbox" checked={checked} disabled={!!status || (!checked && checkedIds.length + files.length >= maxAttachments)} onChange={event => setCheckedIds(ids => event.target.checked ? [...ids, item.id] : ids.filter(id => id !== item.id))}/>
+            <span>{item.name}</span><small>{status || '已识别文字'}</small>
+          </label>;
+        })}
+      </div> : <p>这门课还没有资料</p>}
+      <div className="modal-footer">
+        {courseSources.length > 0 && courseSources.every(item => sourceStatus(item) || invalidIds.includes(item.id)) && <Button onClick={() => { setPicker(null); onOpenLibrary?.(); }}>查看我的资料</Button>}
+        <Button onClick={() => { if (picker === 'quiz') setSourceRequired(true); pickerFocus.current = composer.current?.querySelector('textarea') ?? null; setPicker(null); fileInput.current?.click(); }}>添加本机文件</Button>
+        {courseSources.length > 0 && <Button variant="primary" disabled={!courseSources.some(item => checkedIds.includes(item.id) && !sourceStatus(item) && !invalidIds.includes(item.id))} onClick={confirmSources}>使用所选资料</Button>}
+      </div>
+    </Modal>
   </section>;
 }

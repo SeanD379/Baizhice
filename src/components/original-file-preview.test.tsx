@@ -47,3 +47,28 @@ it('shows a retry when the original text file is unavailable', async () => {
   await vi.waitFor(() => expect(container.querySelector('.preview-error')?.textContent).toContain('重试'));
   expect(container.querySelector('pre')).toBeNull();
 });
+
+it('renders text and its annotation layer separately while allowing text selection', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('  第一行\n\n第二行')));
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const onPick = vi.fn();
+  const consoleError = vi.spyOn(console, 'error');
+  try {
+    await act(async () => root.render(<OriginalFilePreview material={{ ...material, name: '笔记.txt', mime: 'text/plain' }} studyAnnotations={{ mode: 'text', onPick }}/>));
+    const pre = container.querySelector('pre')!;
+    expect(pre.textContent).toBe('  第一行\n\n第二行');
+    expect(pre.parentElement?.querySelector('.file-annotation-ui')).toBeTruthy();
+    expect(pre.querySelector('.file-annotation-ui')).toBeNull();
+    expect(consoleError.mock.calls.some(([message]) => String(message).includes('Cannot use a ref'))).toBe(false);
+
+    const range = document.createRange();
+    range.setStart(pre.firstChild!, 2);
+    range.setEnd(pre.firstChild!, 5);
+    const selection = document.getSelection()!;
+    selection.addRange(range);
+    try {
+      await act(async () => pre.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })));
+      expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ kind: 'text', quote: '第一行', displayPage: 1 }));
+    } finally { selection.removeAllRanges(); }
+  } finally { consoleError.mockRestore(); }
+});
