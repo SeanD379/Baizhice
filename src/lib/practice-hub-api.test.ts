@@ -13,7 +13,7 @@ import { prepareQuestionBanks } from './question-bank-store';
 import { GET as summaryGET } from '../app/api/practice-hub/route';
 import { GET as statesGET, PATCH as statesPATCH } from '../app/api/practice-state/route';
 import { POST as dailyPOST } from '../app/api/practice-daily/route';
-import { loadOriginalSession } from './original-practice-store';
+import { loadOriginalSession, originalPracticeHistory, saveOriginalSession } from './original-practice-store';
 import { createDailyTask, practiceHubSummary, readDailyTask, startDailyGroup } from './practice-hub-store';
 import { blankSession } from './practice-session';
 import { questionRefKey } from './practice-hub';
@@ -92,8 +92,22 @@ it('keeps one five-question task per day and resumes its own round after saving 
 
 it('withholds original answers from the moment an exam starts, even with no answers yet', async () => {
   const exam = await loadOriginalSession('course', 'paper', refs.map(ref => ref.questionId), 'exam');
-  expect((await practiceHubSummary('course', 'papers')).withheldMaterials).toContain('material');
-  await db.originalPracticeSession.delete({ where: { id: exam.scope } });
+  try {
+    expect((await practiceHubSummary('course', 'papers')).withheldMaterials).toContain('material');
+    expect(exam.solutionsWithheld).toBe(true);
+    expect(exam.questions[0]).toMatchObject({ answer: '', answerSource: 'none', explanation: '', answerRefs: undefined, sources: [] });
+    expect(exam.questions[0].options).toHaveLength(2);
+    expect((await originalPracticeHistory('course')).entries.find(entry => entry.id === exam.scope)?.questions[0].answer).toBe('');
+
+    const answers = Object.fromEntries(exam.session.ids.map(id => [id, 'A']));
+    const results = Object.fromEntries(exam.session.ids.map(id => [id, { answer: 'A', correct: null, source: 'none' as const }]));
+    const submitted = await saveOriginalSession('course', exam.scope, exam.revision, { ...exam.session, answers, results, submitted: true, finished: true });
+    expect(submitted.solutionsWithheld).toBeUndefined();
+    expect(submitted.questions[0]).toMatchObject({ answer: 'A', answerSource: 'original' });
+    expect(submitted.session.results[exam.session.ids[0]]).toMatchObject({ correct: true, source: 'original' });
+  } finally {
+    await db.originalPracticeSession.delete({ where: { id: exam.scope } });
+  }
 });
 
 it('counts PDF due review only after each selected question is marked again during this task', async () => {
@@ -110,7 +124,7 @@ it('counts PDF due review only after each selected question is marked again duri
 it('resumes the recommended unfinished original paper with its saved answers and round', async () => {
   await db.material.update({ where: { id: 'material' }, data: { chapter: '历年套卷' } });
   const exam = await loadOriginalSession('course', 'paper', refs.map(ref => ref.questionId), 'exam');
-  await db.originalPracticeSession.update({ where: { id: exam.scope }, data: { content: JSON.stringify({ questions: exam.questions, session: { ...exam.session, answers: { [refs[0].questionId]: 'A' } } }) } });
+  await saveOriginalSession('course', exam.scope, exam.revision, { ...exam.session, answers: { [refs[0].questionId]: 'A' } });
   const task = await createDailyTask('course', 'papers');
   const started = await startDailyGroup('course', task.id, task.groups[0].id);
   const resumed = started.data as OriginalSessionData;
@@ -124,6 +138,12 @@ it('resumes the recommended unfinished original paper with its saved answers and
 
 it('does not create an unusable PDF task for an unread Word paper', async () => {
   await db.material.create({ data: { id: 'unread-word', courseId: 'other', name: '新导入原卷.docx', mime: 'application/docx', size: 10, hash: 'unread', filePath: 'unused', origin: 'test', chapter: '历年套卷', status: 'stored' } });
+  await db.material.create({ data: { id: 'unread-pdf', courseId: 'other', name: '自己上传的十题试卷.pdf', mime: 'application/pdf', size: 10, hash: 'unread-pdf', filePath: 'unused', origin: 'test', chapter: '历年套卷', status: 'stored' } });
+  const summary = await practiceHubSummary('other', 'papers');
+  expect(summary.materials.find(material => material.id === 'unread-word')?.paper).toBe(true);
+  expect(summary.materials.find(material => material.id === 'unread-pdf')?.paper).toBe(true);
+  expect(summary.recommendation).toBeNull();
+  expect(summary.dailyCount).toBe(0);
   const response = await dailyPOST(request('/api/practice-daily', { action: 'create', courseId: 'other', section: 'papers' }));
   expect(response.status).toBe(400);
   expect((await response.json()).error).toContain('读取');
@@ -136,6 +156,19 @@ it('identifies the daily task of an unfinished generated scope for homepage resu
   const task = await db.dailyPracticeTask.create({ data: { courseId: 'other', section: 'knowledge', day: '2026-10-02', content: JSON.stringify({ groups: [{ id: 'generated-group', engine: 'generated', scope: 'generated-daily-scope', versionId: 'generated-version', refs: [], context: 'knowledge', title: '每日知识点' }] }) } });
   const summary = await practiceHubSummary('other', 'knowledge');
   expect(summary.records.find(record => record.id === 'generated-daily-scope')).toMatchObject({ taskId: task.id, answered: 1, finished: false, versionId: 'generated-version' });
+});
+
+it('gives generated archives their own record ID and identifies the saved mistake task', async () => {
+  const state = { ...blankSession(), ids: ['q'], answers: { q: '错题重练时的答案' } };
+  const courseId = 'wrong-history-course', versionId = 'wrong-history-version';
+  await db.course.create({ data: { id: courseId, name: '错题历史' } });
+  await db.version.create({ data: { id: versionId, courseId, number: 1, title: '知识点', content: '[]', sourceIds: '[]', summary: '' } });
+  const task = await db.dailyPracticeTask.create({ data: { courseId, section: 'mistakes', day: '2026-10-02', content: JSON.stringify({ groups: [{ id: 'wrong-group', engine: 'generated', scope: 'wrong-daily-scope', versionId, refs: [], context: 'knowledge', title: '错题重练' }] }) } });
+  const archive = await db.practiceRound.create({ data: { courseId, versionId, scope: 'wrong-daily-scope', revision: 1, questions: '[]', content: JSON.stringify(state) } });
+  await db.practiceSession.create({ data: { id: 'ordinary-scope', courseId, versionId, content: JSON.stringify(state) } });
+  const summary = await practiceHubSummary(courseId, 'mistakes');
+  expect(summary.records.find(record => record.id === archive.id)).toMatchObject({ taskId: task.id, reviewArea: 'mistakes', answered: 1, finished: true });
+  expect(summary.records.find(record => record.id === 'ordinary-scope')?.reviewArea).toBeUndefined();
 });
 
 it('keeps reviewed questions in knowledge practice despite a previous paper attempt', async () => {

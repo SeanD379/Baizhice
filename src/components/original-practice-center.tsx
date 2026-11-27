@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { FileText, ListChecks, LoaderCircle, MoreHorizontal, ScanText, Share2 } from 'lucide-react';
 import { QuestionShare } from './question-share';
 import { PracticeAnswerSheet, PracticeFontSetting, PracticeSettingSwitch, PracticeSolution, PracticeVerdictAdjustment, PracticeVerdictHeading, usePracticePreferences } from './practice-answer-ui';
-import type { Material, Reference } from '@/lib/types';
+import type { Folder, Material, Reference } from '@/lib/types';
 import type { OriginalKind, OriginalMode, OriginalQuestion, OriginalSessionData, QuestionBankData } from '@/lib/question-bank-types';
 import { originalKindNames } from '@/lib/question-bank-types';
 import { gradeOriginal, groupDocumentPages } from '@/lib/question-bank';
@@ -13,6 +13,7 @@ import type { Extraction } from '@/lib/extraction-types';
 import { sourceLocation } from '@/lib/document-labels';
 import { originalRequest, useOriginalSession } from './use-original-session';
 import { Button } from './ui/button';
+import { usePracticeSources } from './practice-source-filters';
 import { Modal } from './ui/modal';
 import { Markdown } from './markdown';
 import { QuestionAnswerVersions } from './question-answer-versions';
@@ -23,17 +24,26 @@ import { PracticeAssignmentPublish } from './practice-assignment';
 import type { PracticeBackAction } from '@/lib/practice-hub';
 import SpotlightCard from './react-bits/SpotlightCard';
 
-type Props={canPublishAssignments?:boolean;courseId:string;materials:Material[];context:'knowledge'|'paper';initialMaterialId?:string;listMaterialId?:string;initialQuestion?:string|number;initialScope?:string;initialCollectionId?:string;management?:boolean;inlineManagement?:boolean;importMistakes?:boolean;defaultOrigin?:'original'|'variant';selectionOnlyOnEntry?:boolean;compactRound?:boolean;onSource?:(ref:Reference)=>void;onReviewVariant?:(question:OriginalQuestion)=>void;onStart?:(scope:string)=>void|Promise<void>;registerLeave?:(flush:(()=>Promise<boolean>)|null)=>void;registerBackAction?:(action:PracticeBackAction|null)=>void};
+type Props={canPublishAssignments?:boolean;courseId:string;materials:Material[];folders?:Folder[];context:'knowledge'|'paper';initialMaterialId?:string;listMaterialId?:string;initialQuestion?:string|number;initialScope?:string;initialCollectionId?:string;management?:boolean;inlineManagement?:boolean;importMistakes?:boolean;defaultOrigin?:'original'|'variant';selectionOnlyOnEntry?:boolean;compactRound?:boolean;onSource?:(ref:Reference)=>void;onReviewVariant?:(question:OriginalQuestion)=>void;onStart?:(scope:string)=>void|Promise<void>;registerLeave?:(flush:(()=>Promise<boolean>)|null)=>void;registerBackAction?:(action:PracticeBackAction|null)=>void};
 const provenance={original:'原文',supplement:'补充',manual:'我的修订',ai:'AI 参考答案',none:'待核对',self:'我的自评'};
 async function bankRequest(method:string,body?:object,courseId?:string) {
   const response=await workspaceFetch(`/api/question-banks${method==='GET'?`?courseId=${encodeURIComponent(courseId??'')}`:''}`,{method,headers:{'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
   const result=await response.json();if(!response.ok)throw Error(result.error||'原题读取失败，请重试。');return result as {banks?:QuestionBankData[];bank?:QuestionBankData;configured:boolean;model:string};
 }
-export function OriginalPracticeCenter({canPublishAssignments,courseId,materials,context,initialMaterialId,listMaterialId,initialQuestion,initialScope,initialCollectionId,management=false,inlineManagement=false,importMistakes=false,defaultOrigin,selectionOnlyOnEntry=false,compactRound=false,onSource,onReviewVariant,onStart,registerLeave,registerBackAction}:Props) {
+export function OriginalPracticeCenter({canPublishAssignments,courseId,materials,folders,context,initialMaterialId,listMaterialId,initialQuestion,initialScope,initialCollectionId,management=false,inlineManagement=false,importMistakes=false,defaultOrigin,selectionOnlyOnEntry=false,compactRound=false,onSource,onReviewVariant,onStart,registerLeave,registerBackAction}:Props) {
   const selectionEntry=selectionOnlyOnEntry&&!initialScope&&!initialMaterialId&&initialQuestion===undefined;
   const eligible=materials.filter(m=>!m.excluded&&!['review','conflict'].includes(m.status)&&!m.conflictResolution);
   const [banks,setBanks]=useState<QuestionBankData[]>([]),[configured,setConfigured]=useState(false),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState('');
-  const [selected,setSelected]=useState<string[]>(()=>(initialMaterialId??listMaterialId)&&eligible.some(m=>m.id===(initialMaterialId??listMaterialId))?[initialMaterialId??listMaterialId!]:context==='paper'?[eligible[0]?.id].filter(Boolean):eligible.map(m=>m.id));
+  const [selected,setSelected]=useState<string[]>(()=>{
+    const preset = initialMaterialId ?? listMaterialId;
+    if (preset && eligible.some(material => material.id === preset)) return [preset];
+    if (context === 'paper') {
+      const preferred = eligible.find(material => material.chapter === '历年套卷') ?? eligible[0];
+      return preferred ? [preferred.id] : [];
+    }
+    return (management || selectionEntry) && eligible.length > 1 ? [] : eligible.slice(0, 100).map(material => material.id);
+  });
+  const { visible, controls, pathFor, optionsFor } = usePracticeSources(eligible, folders, busy || loading);
   const [topic,setTopic]=useState('all'),[kind,setKind]=useState('all'),[origin,setOrigin]=useState<string>(defaultOrigin??'original'),[mode,setMode]=useState<OriginalMode>(context==='paper'?'exam':'practice');
   const [chosenIds,setChosenIds]=useState<string[]|null>(null);
   const [answerFiles,setAnswerFiles]=useState<Record<string,string>>({});
@@ -58,7 +68,7 @@ export function OriginalPracticeCenter({canPublishAssignments,courseId,materials
         let loadedBanks:QuestionBankData[]=[];
         try {
           let result=await bankRequest('GET',undefined,courseId);
-          if(!management&&!(context==='paper'&&selectionEntry)&&!initialScope&&!result.banks?.length&&eligible.length)result=await bankRequest('POST',{action:'prepare',courseId,materialIds:selected});
+          if(!management&&!(context==='paper'&&selectionEntry)&&!initialScope&&!result.banks?.length&&selected.length)result=await bankRequest('POST',{action:'prepare',courseId,materialIds:selected});
           if(!management&&!initialScope&&initialMaterialId&&!result.banks?.some(b=>b.materialId===initialMaterialId)&&eligible.some(m=>m.id===initialMaterialId))result=await bankRequest('POST',{action:'prepare',courseId,materialIds:[initialMaterialId]});
           loadedBanks=result.banks??[];
           if(cancelled)return;apply(result);
@@ -119,7 +129,8 @@ export function OriginalPracticeCenter({canPublishAssignments,courseId,materials
     {(!active||management||!onStart&&!compactRound)&&(context==='paper'&&!management?<details className="original-paper-setup" open={!active}>
       <summary>{active?'选择下一轮题目':'开始整卷练习'}</summary>
       <p className="original-paper-caption">保留原题号、共同材料与原始顺序</p>
-      <label className="original-paper-select">试卷文件<select aria-label="试卷文件" value={selected[0]??''} disabled={busy||loading} onChange={e=>setSelected([e.target.value])}><option value="">请选择文件</option>{eligible.map(material=><option key={material.id} value={material.id}>{material.name}</option>)}</select></label>
+      {controls}
+      <label className="original-paper-select">试卷文件<select aria-label="试卷文件" value={selected[0]??''} disabled={busy||loading} onChange={e=>setSelected([e.target.value])}><option value="">请选择文件</option>{optionsFor(selected[0] ?? '')}</select></label>
       <div className="original-paper-count" role="status"><strong>{paperNeedsRead?paperUpdated?'原文件已更新':'读取后显示原题数量':('共 '+chosen.length+' 道原题')}</strong><span>{paperNeedsRead?'首次读取在本机提取原题，不调用 AI':(sections.length+' 个部分 · '+chosen.filter(question=>!question.answer.trim()).length+' 题待核对答案')}</span></div>
       {!eligible.length&&<p className="hub-small-copy">暂无可用试卷，请先导入资料并处理来源疑点。</p>}
       {available.filter(bank=>bank.error&&!bank.stale).map(bank=><p role="status" className="hub-small-copy" key={bank.id}>{bank.error}</p>)}
@@ -129,9 +140,10 @@ export function OriginalPracticeCenter({canPublishAssignments,courseId,materials
     </details>:<Setup className="original-setup" {...(!inlineManagement ? {open:!active||management} : {})}>
       {!inlineManagement&&<><summary>{active?'选择下一轮题目':'选择文件与原题'}</summary>
       <p className="muted small">选好资料，再挑选本轮题目；暂缺解析也能开始练习。</p></>}
-      {context==='paper'?<label>试卷文件<select aria-label="试卷文件" value={selected[0]??''} onChange={e=>setSelected([e.target.value])}><option value="">请选择文件</option>{eligible.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>:<fieldset className="original-file-list original-file-grid"><legend>原题文件 · 可多选</legend>{eligible.map(m=>{const bank=banks.find(bank=>bank.materialId===m.id),checked=selected.includes(m.id);return <SpotlightCard theme="light" key={m.id} className={`original-file-card${checked?' is-selected':''}`} spotlightColor="var(--hub-accent)" intensity={0.06} borderGlow={0.12} proximity={0} ambient={false} flare={false}><label><input type="checkbox" aria-label={`选择文件 ${m.name}`} checked={checked} disabled={busy||loading} onChange={e=>setSelected(ids=>e.target.checked?[...ids,m.id]:ids.filter(id=>id!==m.id))}/><span className="original-file-icon"><FileText size={19}/></span><strong title={m.name}>{m.name}</strong><span className="original-file-meta"><span>{bank&&!bank.stale?`${bank.questions.length} 道原题`:'题量待读取'}</span><span data-state={bank?.stale?'stale':bank?.state??'raw'}>{bank?.stale?'文件已更新':bank?.state==='processing'?'正在整理':bank?.state==='ready'?'整理完成':bank?.state==='partial'?'部分解析待补充':bank?.questions.length?'原题已读取':'待读取'}</span></span></label></SpotlightCard>;})}</fieldset>}
+      {controls}
+      {context==='paper'?<label>试卷文件<select aria-label="试卷文件" value={selected[0]??''} onChange={e=>setSelected([e.target.value])}><option value="">请选择文件</option>{optionsFor(selected[0] ?? '')}</select></label>:<fieldset className="original-file-list original-file-grid"><legend>原题文件 · 可多选</legend>{visible.map(m=>{const bank=banks.find(bank=>bank.materialId===m.id),checked=selected.includes(m.id);return <SpotlightCard theme="light" key={m.id} className={`original-file-card${checked?' is-selected':''}`} spotlightColor="var(--hub-accent)" intensity={0.06} borderGlow={0.12} proximity={0} ambient={false} flare={false}><label><input type="checkbox" aria-label={`选择文件 ${m.name}`} checked={checked} disabled={busy||loading||(!checked&&selected.length>=100)} onChange={e=>setSelected(ids=>e.target.checked?[...ids,m.id]:ids.filter(id=>id!==m.id))}/><span className="original-file-icon"><FileText size={19}/></span><strong title={m.name}>{m.name}</strong><span className="original-file-meta"><span title={pathFor(m)}>{pathFor(m)}</span><span>{bank&&!bank.stale?`${bank.questions.length} 道原题`:'题量待读取'}</span><span data-state={bank?.stale?'stale':bank?.state??'raw'}>{bank?.stale?'文件已更新':bank?.state==='processing'?'正在整理':bank?.state==='ready'?'整理完成':bank?.state==='partial'?'部分解析待补充':bank?.questions.length?'原题已读取':'待读取'}</span></span></label></SpotlightCard>;})}</fieldset>}
       {!eligible.length&&<p>暂无可用文件，请先导入资料并处理存在冲突的资料。</p>}
-      <div className="original-file-toolbar"><span>已选 {selected.length} 份资料</span>{analysisTools}</div>
+      <div className="original-file-toolbar"><span>已选 {selected.length} 份资料{selected.length >= 100 && " · 已达单次上限"}</span>{analysisTools}</div>
       {!configured&&<p className="muted small">尚未配置 AI 助手，仍可直接作答和手动核对答案。</p>}
       {bankSummaries.length>0&&<details className="original-material-details"><summary>所选资料整理详情 · {bankSummaries.length} 份</summary>{bankSummaries}</details>}
       {context==='knowledge'&&!management&&<div className="original-filters"><label>知识点<select aria-label="知识点" value={topic} onChange={e=>setTopic(e.target.value)}><option value="all">全部知识点</option>{topics.map(t=><option key={t}>{t}</option>)}</select></label><label>题型<select aria-label="题型" value={kind} onChange={e=>setKind(e.target.value)}><option value="all">全部题型</option>{Object.entries(originalKindNames).map(([key,name])=><option key={key} value={key}>{name}</option>)}</select></label><label>题目来源<select aria-label="题目来源" value={origin} onChange={e=>setOrigin(e.target.value)}><option value="original">原题</option><option value="variant">AI自编变式</option></select></label></div>}
@@ -252,23 +264,23 @@ export function OriginalRound({initial,courseId,externalBusy,configured,banks,on
   useEffect(()=>{try{const preference=workspaceLocalStorage.getItem(answerConsentKey);setAnswerPolicy(preference==='true'?'on':preference==='false'?'off':'ask');}catch{/* Explain the send scope before generating. */}},[answerConsentKey]);
   function answerPreference(value:boolean){setAnswerPolicy(value?'on':'off');setAnswerConsent(false);try{workspaceLocalStorage.setItem(answerConsentKey,String(value));}catch{/* The setting still applies to this visit. */}}
   async function ensureAnswer(retry=false){
-    if(!currentBank||!current||session.finished||session.submitted)return;
+    if(data.solutionsWithheld||!currentBank||!current||session.finished||session.submitted)return;
     const key=`${currentBank.id}:${current.id}`;if(requestedAnswers.current.has(key)&&!retry)return;requestedAnswers.current.add(key);setAnswerError('');
     try{onBanks(await bankRequest('POST',{action:'ensure-answer',courseId,bankId:currentBank.id,questionId:current.id,confirmed:true,retry}));}
     catch(reason){setAnswerError(reason instanceof Error?reason.message:'后台补答案未完成，仍可继续作答。');}
   }
   useEffect(()=>{
-    if(!configured||!currentBank||!current||current.answer.trim()||liveQuestion?.answer.trim()||session.finished||session.submitted)return;
+    if(data.solutionsWithheld||!configured||!currentBank||!current||current.answer.trim()||liveQuestion?.answer.trim()||session.finished||session.submitted)return;
     if(answerPolicy==='ask'){setAnswerConsent(true);return;}
     if(answerPolicy==='on'&&!liveQuestion?.answerGeneration)void ensureAnswer();
     // Only the open question is submitted; switching questions never submits the whole set.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  },[current?.id,answerPolicy,configured,currentBank?.id,liveQuestion?.answer,liveQuestion?.answerGeneration?.state,session.finished,session.submitted]);
+  },[current?.id,answerPolicy,configured,currentBank?.id,liveQuestion?.answer,liveQuestion?.answerGeneration?.state,session.finished,session.submitted,data.solutionsWithheld]);
   useEffect(()=>{
-    if(data.collectionId||synchronizing.current||busy||session.finished||session.submitted)return;
+    if(data.collectionId||data.solutionsWithheld||synchronizing.current||busy||session.finished||session.submitted)return;
     if(!data.questions.some(question=>!question.answer.trim()&&banks.some(bank=>!bank.stale&&bank.questions.some(live=>live.id===question.id&&live.answer.trim()))))return;
     synchronizing.current=true;void refreshRef.current().finally(()=>{synchronizing.current=false;});
-  },[banks,data.questions,data.collectionId,busy,session.finished,session.submitted]);
+  },[banks,data.questions,data.collectionId,busy,session.finished,session.submitted,data.solutionsWithheld]);
   const canGenerate=!!current&&!memorizing&&current.origin==='original'&&!!session.answers[current.id]?.trim()&&!!current.answer.trim()&&!!current.explanation.trim()&&!!currentBank&&remainingVariants>0&&!session.finished&&!session.submitted;
   function cancelAdvance(){advanceGeneration.current++;if(advanceTimer.current)clearInterval(advanceTimer.current);advanceTimer.current=null;setCountdown(null);}
   useEffect(()=>{cancelAdvance();return()=>{advanceGeneration.current++;if(advanceTimer.current)clearInterval(advanceTimer.current);};},[current?.id,session.roundId,session.mode,session.finished,session.submitted,error,preferences.autoNext,busy]);
@@ -390,7 +402,7 @@ export function OriginalRound({initial,courseId,externalBusy,configured,banks,on
         {current.kind==='single'||current.kind==='multiple'?<div className="practice-options">{current.options.map(o=><label key={o.label}><input type={current.kind==='multiple'?'checkbox':'radio'} name={`answer-${current.id}`} value={o.label} checked={current.kind==='multiple'?(session.answers[current.id]??'').split(',').includes(o.label):session.answers[current.id]===o.label} onChange={e=>{const checked=e.target.checked;answer(current.kind==='multiple'?previous=>[...new Set(checked?[...previous.split(',').filter(Boolean),o.label]:previous.split(',').filter(v=>v!==o.label))].sort().join(','):o.label);}}/><div className="original-option-content"><span className="original-option-label">{o.label}.</span><Markdown text={o.text}/></div></label>)}</div>:current.kind==='judge'?<div className="practice-options">{['对','错'].map(label=><label key={label}><input type="radio" name={`answer-${current.id}`} value={label} checked={session.answers[current.id]===label} onChange={()=>answer(label)}/>{label}</label>)}</div>:current.kind==='fill'?<input aria-label="填空答案" value={session.answers[current.id]??''} maxLength={8000} onChange={e=>answer(e.target.value)}/>:<><label htmlFor={`original-answer-${current.id}`}>写下完整过程与结论</label><RichAnswerEditor key={current.id} id={`original-answer-${current.id}`} value={session.answers[current.id]??''} disabled={busy||!!error||session.finished||!!result&&!hidden} onChange={answer}/></>}
       </fieldset>}
       {memorizing&&!!current.options.length&&<div className="original-memorize-options">{current.options.map(option=><div className="original-option-content" key={option.label}><span className="original-option-label">{option.label}.</span><Markdown text={option.text}/></div>)}</div>}
-      {!data.collectionId&&!current.answer.trim()&&configured&&!session.finished&&<div className="original-answer-generation" role="status">{['queued','running'].includes(liveQuestion?.answerGeneration?.state??'')?<><LoaderCircle size={14} className="spin"/>后台生成本题参考答案，仍可作答或跳题。</>:liveQuestion?.answerGeneration?.state==='failed'||answerError?<><span>{answerError||liveQuestion?.answerGeneration?.error||'补答案失败，仍可继续作答。'}</span><Button size="sm" onClick={()=>answerPolicy==='on'?void ensureAnswer(true):setAnswerConsent(true)}>重试补答案</Button></>:answerPolicy==='off'?<Button size="sm" variant="ghost" onClick={()=>setAnswerConsent(true)}>开启本题后台补答案</Button>:null}</div>}
+      {!data.collectionId&&!data.solutionsWithheld&&!current.answer.trim()&&configured&&!session.finished&&<div className="original-answer-generation" role="status">{['queued','running'].includes(liveQuestion?.answerGeneration?.state??'')?<><LoaderCircle size={14} className="spin"/>后台生成本题参考答案，仍可作答或跳题。</>:liveQuestion?.answerGeneration?.state==='failed'||answerError?<><span>{answerError||liveQuestion?.answerGeneration?.error||'补答案失败，仍可继续作答。'}</span><Button size="sm" onClick={()=>answerPolicy==='on'?void ensureAnswer(true):setAnswerConsent(true)}>重试补答案</Button></>:answerPolicy==='off'?<Button size="sm" variant="ghost" onClick={()=>setAnswerConsent(true)}>开启本题后台补答案</Button>:null}</div>}
       {referenceError&&<p className="original-answer-generation" role="status">{referenceError} 作答仍保留。<button type="button" onClick={()=>void refreshAnswers()}>重试同步参考答案</button></p>}
       {!hidden&&(result||memorizing)&&<section className="practice-feedback original-round-feedback" data-verdict={verdict} aria-live="polite">
         <PracticeVerdictHeading correct={result?.correct} reference={memorizing}/>

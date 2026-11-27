@@ -97,3 +97,14 @@ it('withholds current exam answers in history JSON and export until submission',
   await db.practiceSession.update({where:{id},data:{content:JSON.stringify({...blankSession(),mode:'exam',submitted:true,ids:questions.map(q=>q.id),answers:{}})}});
   expect((await (await read()).json()).entries[0].questions).toEqual(questions);
 });
+
+it('uses a saved daily question snapshot and withholds it during a daily exam', async () => {
+  const state = { ...blankSession(), ids: ['q'], answers: { q: '今天的作答' }, snapshotQuestions: [question] };
+  await db.practiceSession.create({ data: { id: 'daily-scope', courseId: 'course', versionId: 'v', content: JSON.stringify(state) } });
+  const saved = (await (await read()).json()).entries[0];
+  expect(saved).toMatchObject({ id: 'daily-scope', snapshot: 'saved', questions: [question] });
+  await db.practiceSession.update({ where: { id: 'daily-scope' }, data: { content: JSON.stringify({ ...state, mode: 'exam' }) } });
+  const protectedEntry = (await (await read()).json()).entries[0];
+  expect(protectedEntry).toMatchObject({ withheld: true, questions: [], version: { sections: [] } });
+  expect(await (await read('course', 'markdown')).text()).not.toContain('旧参考答案');
+});

@@ -25,6 +25,30 @@ const response = (body: unknown) => new Response(JSON.stringify(body), { status:
 
 const hubResponse = (url: string) => response({courseId:'probability',courseName:'概率论与数理统计',section:new URLSearchParams(url.split('?')[1]).get('section'),day:'2026-10-02',configured:false,materials:[],knowledge:[],catalog:[],records:[],daily:null,dailyCount:0,recommendation:null});
 
+it('opens only the chosen AI practice snapshot and returns to the same history list', async () => {
+  const normal = global.fetch;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.startsWith('/api/practice-hub')) {
+      const body = await hubResponse(url).json();
+      return response({ ...body, records: [{ id: 'archived-quiz', engine: 'generated', title: '归档题组', at: '2026-10-01T00:00:00.000Z', section: 'knowledge', total: 1, answered: 1, finished: true, versionId: 'v' }] });
+    }
+    if (url === '/api/practice/history?courseId=probability') {
+      const entry = (id: string, prompt: string) => ({ id, version: { id: 'v', number: 1, sections: [] }, createdAt: '2026-10-01T00:00:00.000Z', snapshot: 'saved', questions: [{ id: 'q', kind: 'short', prompt, answer: '当时的参考答案', explanation: '当时的解析', reference: { name: '原资料', page: 1, snippet: '原文' } }], session: null });
+      return response({ entries: [entry('archived-quiz', '所选归档题组的题干'), entry('other-quiz', '其他轮次的题干')] });
+    }
+    return normal(url, init);
+  }));
+  window.history.replaceState(null, '', '/?course=probability&view=practice&section=knowledge&activity=history');
+  await act(async () => root.render(<Workbench/>));
+  await vi.waitFor(() => expect(container.querySelector('.hub-record-list button')).toBeTruthy());
+  await act(async () => container.querySelector<HTMLButtonElement>('.hub-record-list button')!.click());
+  await vi.waitFor(() => expect(container.textContent).toContain('所选归档题组的题干'));
+  expect(container.textContent).not.toContain('其他轮次的题干');
+  expect(container.querySelector('.hub-record-list')).toBeNull();
+  await act(async () => container.querySelector<HTMLButtonElement>('.practice-back-button')!.click());
+  expect(container.querySelector('.hub-record-list')?.textContent).toContain('归档题组');
+});
+
 it.each(['knowledge', 'mistakes'])('merges same-source %s collections and opens their selected questions in practice', async destination => {
   const summary = (id: string, name: string, ordinal: number, sourceMaterialId = 'paper-1') => ({ id, name, ordinal, sourceMaterialId, destination, count: 1, createdAt: '2026-11-21' });
   const question: OriginalQuestion = { id: 'q3', materialId: 'paper-1', number: '3', section: '', kind: 'single', prompt: 'Choose the best answer.', context: 'Read this first.', options: [{ label: 'A', text: 'She has' }], sources: [], topics: [], answer: 'A', answerSource: 'original', explanation: 'Present perfect explanation.', criteria: [], warnings: [], origin: 'original' };
@@ -121,6 +145,8 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url.startsWith('/api/practice-hub')) return hubResponse(url);
     if (url.startsWith('/api/practice-collections?')) return response({collections: []});
+    if (url.startsWith('/api/notebooks/')) return response({ document: { chapters: [], pages: [], inbox: [], trash: [] } });
+    if (url.startsWith('/api/question-banks?')) return response({ banks: [], configured: false });
     if (url.startsWith('/api/practice-state')) return response({states:[]});
     if (url.startsWith('/api/workspace')) return response(currentWorkspace);
     if (url.startsWith('/api/materials/')) return response(currentWorkspace.materials.find(material => url.endsWith(material.id)));
@@ -370,4 +396,114 @@ it('opens a section while an untouched notebook is still loading', async () => {
   await vi.waitFor(() => expect(container.querySelector('.practice-hub.hub-knowledge')).toBeTruthy());
   expect(notebookFlush).not.toHaveBeenCalled();
   expect(container.textContent).not.toContain('笔记尚未保存');
+});
+
+it.each([
+  ['knowledge', ['专项练习', 'AI 出题', '收藏题目', '本板块错题', '练习记录']],
+  ['mistakes', ['错题整理', '到期重练', 'AI 专项变式', '收藏题目', '复盘笔记', '重练任务记录']],
+  ['papers', ['同类题加练', '收藏题目', '套卷错题', '套卷记录']],
+])('keeps all %s entry points visible ahead of the source shelf', async (section, labels) => {
+  window.history.replaceState(null, '', `/?course=probability&view=practice&section=${section}`);
+  await act(async () => root.render(<Workbench/>));
+  await vi.waitFor(() => expect(container.querySelector('.hub-tools')).toBeTruthy());
+  const nav = container.querySelector('.hub-tools')!;
+  expect([...nav.querySelectorAll('button strong')].map(el => el.textContent)).toEqual(labels);
+  expect(nav.compareDocumentPosition(container.querySelector('.hub-layout')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it('opens mistake organization without creating an empty daily task', async () => {
+  window.history.replaceState(null, '', '/?course=probability&view=practice&section=mistakes');
+  await act(async () => root.render(<Workbench/>));
+  await vi.waitFor(() => expect(container.querySelector('.hub-tools')).toBeTruthy());
+  await act(async () => [...container.querySelectorAll<HTMLButtonElement>('.hub-tools button')].find(button => button.textContent?.includes('到期重练'))!.click());
+  expect(new URLSearchParams(window.location.search).get('activity')).toBe('organize');
+  expect(vi.mocked(fetch).mock.calls.some(([url, init]) => url === '/api/practice-daily' && init?.method === 'POST')).toBe(false);
+});
+
+it('finds an older paper by year before showing its real file entry', async () => {
+  const normal = vi.mocked(fetch).getMockImplementation()!;
+  const papers = ['2019', '2021', '2024', '2025'].map(year => ({ id: year, name: `语文真题 ${year}.pdf`, year, chapter: '历年套卷', status: 'ready', available: true, questions: 23, answered: 0, finished: false, stale: false, paper: true }));
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.startsWith('/api/practice-hub')) return response({ ...await hubResponse(url).json(), materials: papers });
+    return normal(url, init);
+  }));
+  window.history.replaceState(null, '', '/?course=probability&view=practice&section=papers');
+  await act(async () => root.render(<Workbench/>));
+  await vi.waitFor(() => expect(container.querySelector('[aria-label="搜索试卷书架"]')).toBeTruthy());
+  const search = container.querySelector<HTMLInputElement>('[aria-label="搜索试卷书架"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, '2019');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const rows = [...container.querySelectorAll<HTMLButtonElement>('.hub-main-surface .hub-file-row')];
+  expect(rows).toHaveLength(1);
+  await act(async () => rows[0].click());
+  expect(new URLSearchParams(window.location.search).get('paper')).toBe('2019');
+});
+
+it('filters saved questions by their exact source file and clears filters', async () => {
+  const question = (key: string, materialId: string, prompt: string): StudyQuestion => ({
+    key, ref: { engine: 'original', materialId, questionId: key }, prompt, topic: '词汇辨析', sourceName: '同名练习.docx',
+    section: 'knowledge', origin: 'original', available: true, favorite: true, manualWrong: false, mistake: false, consolidated: false, tags: [], note: '',
+  });
+  const normal = vi.mocked(fetch).getMockImplementation()!;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.startsWith('/api/practice-hub')) return response({ ...await hubResponse(url).json(), catalog: [
+      question('q1', 'm1', '第一份的题'), question('q2', 'm2', '第二份的题'),
+    ] });
+    return normal(url, init);
+  }));
+  window.history.replaceState(null, '', '/?course=probability&view=practice&section=knowledge&activity=favorites');
+  await act(async () => root.render(<Workbench/>));
+  await vi.waitFor(() => expect(container.querySelector('[aria-label="按资料筛选题目"]')).toBeTruthy());
+  const select = container.querySelector<HTMLSelectElement>('[aria-label="按资料筛选题目"]')!;
+  expect(select.options).toHaveLength(3);
+  await act(async () => { select.value = select.options[2].value; select.dispatchEvent(new Event('change', { bubbles: true })); });
+  expect(container.querySelector('.hub-question-list')?.textContent).toContain('第二份的题');
+  expect(container.querySelector('.hub-question-list')?.textContent).not.toContain('第一份的题');
+  await act(async () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '清除筛选')!.click());
+  expect(container.querySelectorAll('.hub-question-list>article')).toHaveLength(2);
+});
+
+it.each([
+  ['knowledge', '专项练习', 'practice', '[data-original-selection-only="true"]'],
+  ['knowledge', 'AI 出题', 'ai', '.hub-activity-intro'],
+  ['knowledge', '收藏题目', 'favorites', '.hub-activity-intro'],
+  ['knowledge', '本板块错题', 'mistakes', '.hub-activity-intro'],
+  ['knowledge', '练习记录', 'history', '.hub-activity-intro'],
+  ['mistakes', '错题整理', 'organize', '.hub-activity-intro'],
+  ['mistakes', '到期重练', 'organize', '.hub-activity-intro'],
+  ['mistakes', 'AI 专项变式', 'variants', '.hub-variant-workspace'],
+  ['mistakes', '收藏题目', 'favorites', '.hub-activity-intro'],
+  ['mistakes', '复盘笔记', 'notes', '.hub-activity-intro'],
+  ['mistakes', '重练任务记录', 'history', '.hub-activity-intro'],
+  ['papers', '同类题加练', 'variants', '.hub-variant-workspace'],
+  ['papers', '收藏题目', 'favorites', '.hub-activity-intro'],
+  ['papers', '套卷错题', 'mistakes', '.hub-activity-intro'],
+  ['papers', '套卷记录', 'history', '.hub-activity-intro'],
+])('opens the %s shortcut %s into its working activity', async (section, label, activity, content) => {
+  window.history.replaceState(null, '', `/?course=probability&view=practice&section=${section}`);
+  await act(async () => root.render(<Workbench/>));
+  const shortcut = () => [...container.querySelectorAll<HTMLButtonElement>('.hub-tools button')].find(button => button.querySelector('strong')?.textContent === label);
+  await vi.waitFor(() => expect(shortcut()).toBeTruthy());
+  await act(async () => shortcut()!.click());
+  const location = new URLSearchParams(window.location.search);
+  expect(location.get('section')).toBe(section);
+  expect(location.get('activity')).toBe(activity);
+  await vi.waitFor(() => expect(container.querySelector(`.practice-activity ${content}`)).toBeTruthy());
+});
+
+it('surfaces the saved note with its question without opening the editor', async () => {
+  const saved: StudyQuestion = {
+    key: 'q', ref: { engine: 'original', questionId: 'q', materialId: 'm' }, prompt: '这道题的题干',
+    topic: '词汇辨析', sourceName: '练习.docx', section: 'knowledge', origin: 'original', available: true, favorite: false,
+    manualWrong: false, mistake: false, consolidated: false, tags: ['语境'], note: '先检查上下文，再判断词义。',
+  };
+  const normal = vi.mocked(fetch).getMockImplementation()!;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url.startsWith('/api/practice-hub')
+    ? response({ ...await hubResponse(url).json(), catalog: [saved] }) : normal(url, init)));
+  window.history.replaceState(null, '', '/?course=probability&view=practice&section=mistakes&activity=notes');
+  await act(async () => root.render(<Workbench/>));
+  await vi.waitFor(() => expect(container.querySelector('.hub-note-preview')?.textContent).toBe(saved.note));
+  expect(container.querySelector('.hub-question-list h3')?.textContent).toBe(saved.prompt);
 });

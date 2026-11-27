@@ -14,6 +14,7 @@ import type { PracticeSession } from './practice-session';
 import { blankSession } from './practice-session';
 import type { ExamRecord } from './exam-record';
 import { examProtection } from './exam-protection';
+import { chineseExamInfo } from './content';
 
 export const practiceAreaSchema = z.enum(['knowledge', 'mistakes', 'papers']);
 export const questionRefSchema = z.object({ engine: z.enum(['original', 'generated', 'pdf']), questionId: z.string().min(1).max(300), materialId: z.string().min(1).max(100).optional(), versionId: z.string().min(1).max(100).optional(), setId: z.string().min(1).max(100).optional() });
@@ -39,6 +40,12 @@ export async function practiceHubSummary(courseId: string, section: PracticeArea
   const stateMap = new Map(states.map(row => [row.refKey, publicState(row)]));
   const adoptedAreas = new Map(banks.flatMap(bank => bank.questions.filter(question => question.practiceArea).map(question => [questionRefKey({ engine: 'original', questionId: question.id, materialId: question.materialId }),question.practiceArea!] as const)));
   const catalog = new Map<string, StudyQuestion>(), attempts = new Map<string, StudyAttempt>(), records: HubRecord[] = [];
+  const taskGroups = tasks.flatMap(task => (JSON.parse(task.content).groups as DailyGroup[]).map(group => ({ task, group })));
+  function taskMetadata(engine: 'original' | 'generated', scope: string, roundId?: string): Pick<HubRecord, 'taskId' | 'reviewArea'> {
+    const match = taskGroups.find(({ group }) => group.engine === engine && group.scope === scope && (!group.roundId || group.roundId === roundId));
+    if (!match) return {};
+    return { taskId: match.task.id, ...(match.task.section === 'mistakes' ? { reviewArea: 'mistakes' } : {}) };
+  }
   const put = (ref: QuestionRef, info: Omit<StudyQuestion, 'ref' | 'key' | 'favorite' | 'manualWrong' | 'mistake' | 'consolidated' | 'tags' | 'note'>, replace = false) => {
     const key = questionRefKey(ref);
     if (!catalog.has(key) || replace) catalog.set(key, { ref, key, ...info, favorite: false, manualWrong: false, mistake: false, consolidated: false, tags: [], note: '' });
@@ -53,10 +60,10 @@ export async function practiceHubSummary(courseId: string, section: PracticeArea
     put({ engine: 'original', questionId: q.id, materialId: q.materialId }, { prompt: q.prompt, topic: q.topics.join(' · ') || q.section || '未归类', sourceName: material?.name ?? q.sources[0]?.name ?? '原题快照', number: q.number, section: q.practiceArea??(material?.chapter === '历年套卷' ? 'papers' : 'knowledge'), origin: q.origin === 'variant' ? 'ai' : 'original', available, sourceHash: hashContent(JSON.stringify([q, source])), collected: !!q.practiceArea, needsAnswer: !q.answer.trim() || !q.explanation.trim(), needsReview: q.practiceReview === 'pending' });
   }
   for (const bank of banks) for (const q of bank.questions) original(q, !bank.stale, bank.sourceHash);
-  for (const row of [...originalSessions.map(r => ({ ...r, at: r.updatedAt, archived: false })), ...originalRounds.map(r => ({ ...r, context: originalSessions.find(s => s.id === r.sessionId)?.context ?? 'knowledge', at: r.createdAt, archived: true }))]) {
+  for (const row of [...originalSessions.map(r => ({ ...r, scope: r.id, at: r.updatedAt, archived: false })), ...originalRounds.map(r => ({ ...r, scope: r.sessionId, context: originalSessions.find(s => s.id === r.sessionId)?.context ?? 'knowledge', at: r.createdAt, archived: true }))]) {
     const { questions, session } = JSON.parse(row.content) as { questions: OriginalQuestion[]; session: OriginalSessionState };
     const area = row.context === 'paper' ? 'papers' : 'knowledge';
-    records.push({ id: row.id, engine: 'original', title: materialMap.get(questions[0]?.materialId)?.name ?? '原题练习', at: row.at.toISOString(), section: area, total: session.ids.length, answered: Object.values(session.answers).filter(a => a.trim()).length, finished: session.finished || session.submitted || row.archived, materialId: questions[0]?.materialId });
+    records.push({ id: row.id, engine: 'original', title: materialMap.get(questions[0]?.materialId)?.name ?? '原题练习', at: row.at.toISOString(), section: area, total: session.ids.length, answered: Object.values(session.answers).filter(a => a.trim()).length, finished: session.finished || session.submitted || row.archived, materialId: questions[0]?.materialId, ...taskMetadata('original', row.scope, session.roundId) });
     for (const q of questions) {
       original(q, false);
       if (session.mode === 'memorize' || session.mode === 'exam' && !session.submitted) continue;
@@ -65,16 +72,18 @@ export async function practiceHubSummary(courseId: string, section: PracticeArea
     }
   }
   const setQuestions = sets.map(set => ({ ...set, questions: JSON.parse(set.questions) as Question[] }));
+  let currentGeneratedScope: string | undefined;
   for (const set of setQuestions) for (const q of set.questions) put({ engine: 'generated', questionId: q.id, versionId: set.versionId, setId: set.id }, { prompt: q.prompt, topic: q.topic, sourceName: q.reference.name, sourceMaterialId: q.reference.materialId, section: 'knowledge', origin: 'ai', available: false });
   if (versions[0]) {
     const { data } = await practiceContext(courseId, versions[0].id);
+    if (data.questions.length) currentGeneratedScope = data.scope;
     for (const q of data.questions) put({ engine: 'generated', questionId: q.id, versionId: versions[0].id, ...(data.set ? { setId: data.set.id } : {}) }, { prompt: q.prompt, topic: q.topic, sourceName: q.reference.name, sourceMaterialId: q.reference.materialId, section: 'knowledge', origin: data.set ? 'ai' : 'original', available: true, sourceHash: hashContent(JSON.stringify(q)) }, true);
   }
-  for (const row of [...generatedSessions.map(r => ({ ...r, at: r.updatedAt, archived: false })), ...generatedRounds.map(r => ({ ...r, id: r.scope, at: r.createdAt, archived: true }))]) {
+  for (const row of [...generatedSessions.map(r => ({ ...r, scope: r.id, at: r.updatedAt, archived: false })), ...generatedRounds.map(r => ({ ...r, at: r.createdAt, archived: true }))]) {
     const session = JSON.parse(row.content) as PracticeSession;
     const set = setQuestions.find(s => s.versionId === row.versionId && session.ids.every(id => s.questions.some(q => q.id === id)));
-    const taskId = tasks.find(task => (JSON.parse(task.content).groups as DailyGroup[]).some(group => group.scope === row.id))?.id;
-    records.push({ id: row.id, engine: 'generated', title: versions.find(v => v.id === row.versionId)?.title ?? '知识点练习', at: row.at.toISOString(), section: 'knowledge', total: session.ids.length, answered: Object.values(session.answers).filter(a => a.trim()).length, finished: session.finished || session.submitted || row.archived, versionId: row.versionId, setId: set?.id, ...(taskId ? { taskId } : {}) });
+    const metadata = taskMetadata('generated', row.scope, session.roundId);
+    records.push({ id: row.id, engine: 'generated', title: versions.find(v => v.id === row.versionId)?.title ?? '知识点练习', at: row.at.toISOString(), section: 'knowledge', total: session.ids.length, answered: Object.values(session.answers).filter(a => a.trim()).length, finished: session.finished || session.submitted || row.archived, versionId: row.versionId, setId: set?.id, resumable: !row.archived && (row.id === currentGeneratedScope || !!metadata.taskId && row.versionId === versions[0]?.id), ...metadata });
     if (session.mode === 'exam' && !session.submitted) continue;
     for (const a of session.attempts) attempt({ engine: 'generated', questionId: a.id, versionId: row.versionId, ...(set ? { setId: set.id } : {}) }, a, 'knowledge');
   }
@@ -98,7 +107,9 @@ export async function practiceHubSummary(courseId: string, section: PracticeArea
     const bank = banks.find(b => b.materialId === m.id), latest = records.filter(r => r.materialId === m.id).sort((a, b) => b.at.localeCompare(a.at))[0];
     return { id: m.id, name: m.name, mime: m.mime, chapter: m.chapter, status: m.status, available: m.status !== 'review' && !m.conflictResolution, questions: bank?.questions.filter(q => q.origin === 'original').length ?? 0, year: m.name.match(/20\d{2}/)?.[0] ?? '', answered: latest?.answered ?? 0, finished: latest?.finished ?? false, stale: !!bank?.stale, sourceHash: m.hash, paper:m.chapter==='历年套卷'||!!bank?.questions.some(q=>q.practiceArea==='papers') };
   });
-  const papers = shelf.filter(m => m.paper && m.available);
+  const readablePapers = new Set([...catalog.values()].filter(q => q.ref.engine === 'original' && q.origin === 'original' && q.available).map(q => q.ref.materialId));
+  const legacyPapers = new Set(paperRecords.map(record => record.materialId));
+  const papers = shelf.filter(m => m.paper && m.available && (readablePapers.has(m.id) || m.chapter === '历年套卷' && m.mime === 'application/pdf' && (legacyPapers.has(m.id) || Object.values(chineseExamInfo).some(paper => paper.name === m.name))));
   const recommendation = [...papers].sort((a, b) => Number(a.finished) - Number(b.finished) || Number(b.answered > 0) - Number(a.answered > 0))[0]?.id ?? null;
   const row = tasks.find(t => t.section === section && t.day === beijingDay(now));
   const daily = row ? await publicTask(row) : null;
@@ -159,7 +170,7 @@ export async function createDailyTask(courseId: string, section: PracticeArea, n
     if (!group) { group = { id: key, engine: question.ref.engine, refs: [], title: question.ref.engine === 'original' ? '原题巩固' : question.ref.engine === 'generated' ? '知识点题组' : question.sourceName, context: 'knowledge', ...(question.ref.versionId ? { versionId: question.ref.versionId } : {}), ...(question.ref.engine === 'pdf' ? { materialId: question.ref.materialId } : {}) }; groups.push(group); }
     group.refs.push(question.ref);
   }
-  if (!groups.length) throw Error(section === 'papers' ? '还没有可推荐的原卷，请先导入或选择套卷。' : '今天没有到期题或未练题，请先准备资料，或到专项练习选择题目。');
+  if (!groups.length) throw Error(section === 'papers' ? '还没有可推荐的原卷，请先导入、读取并核对原题。' : '今天没有到期题或未练题，请先准备资料，或到专项练习选择题目。');
   for (const group of groups) group.sourceHash = dailySourceHash(group, summary);
   const row = await db.dailyPracticeTask.upsert({ where: { courseId_section_day: { courseId, section, day } }, create: { courseId, section, day, content: JSON.stringify({ groups }) }, update: {} });
   return publicTask(row);

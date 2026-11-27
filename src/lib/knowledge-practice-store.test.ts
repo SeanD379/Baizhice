@@ -40,6 +40,15 @@ it('generates only selected knowledge and persists a pending variant with answer
   expect(bank.questions[0].practiceReview).toBe('approved');
   expect((await loadOriginalSession('course', 'knowledge', result.questionIds, 'practice')).session.ids).toEqual(result.questionIds);
 });
+it('sends the selected practice focus separately from sources and rejects a different question type', async () => {
+  await expect(generateKnowledgePractice('course', 'material', ['one'], 2, { kind: 'fill', difficulty: 'application', focus: '多练平均值计算' })).rejects.toThrow('题型');
+  const task = vi.mocked(requestStructuredOutput).mock.calls[0][0];
+  expect(JSON.parse(task.input)).toMatchObject({ preferences: { focus: '多练平均值计算' }, sections: [{ id: 'one' }] });
+  expect(JSON.parse(task.input).sections[0].refs).toEqual([{ materialId: 'material', page: 1, snippet: body }]);
+  expect(task.instructions).toContain('填空题');
+  expect(task.instructions).toContain('情境');
+  expect(await db.originalQuestionBank.count()).toBe(0);
+});
 it('rejects another course, unselected-source pages and pending note review without calling AI', async () => {
   await expect(generateKnowledgePractice('other', 'material', ['one'])).rejects.toThrow();
   await expect(generateKnowledgePractice('course', 'material', ['missing'])).rejects.toThrow();

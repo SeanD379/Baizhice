@@ -750,3 +750,32 @@ it('retains the AI explanation label alongside an original supplied answer durin
   expect(answer?.textContent).not.toContain('AI 生成');
   expect(explanation?.textContent).toContain('AI 生成');
 });
+
+it('finds original source files in nested course folders and retains selected files across filters', async () => {
+  const inputs = [
+    { ...materials[0], folderId: 'reading' },
+    { ...materials[0], id: 'exam', name: '期末阅读.pdf', folderId: 'paper', mime: 'application/pdf' },
+    { ...materials[0], id: 'loose', name: '课堂练习.txt', mime: 'text/plain' },
+  ];
+  const folders = [
+    { id: 'study', courseId: 'c', name: '课堂资料', parentId: null, createdAt: '' },
+    { id: 'reading', courseId: 'c', name: '阅读', parentId: 'study', createdAt: '' },
+    { id: 'paper', courseId: 'c', name: '试卷', parentId: null, createdAt: '' },
+  ];
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url.startsWith('/api/practice-hub')
+    ? response({ withheldMaterials: [] }) : response({ banks: [], configured: false })));
+  await act(async () => root.render(<OriginalPracticeCenter courseId="c" materials={inputs} folders={folders} context="knowledge" management inlineManagement/>));
+  const source = (name: string) => container.querySelector<HTMLInputElement>(`input[aria-label="选择文件 ${name}"]`);
+  expect(source('题目.docx')?.checked).toBe(false);
+  await chooseMode('筛选资料文件夹', 'study');
+  expect(source('题目.docx')).toBeTruthy();
+  expect(source('期末阅读.pdf')).toBeNull();
+  await act(async () => source('题目.docx')!.click());
+  await chooseMode('筛选资料文件夹', 'paper');
+  expect(source('题目.docx')).toBeNull();
+  expect(source('期末阅读.pdf')).toBeTruthy();
+  await act(async () => source('期末阅读.pdf')!.click());
+  await chooseMode('筛选资料文件夹', 'study');
+  expect(source('题目.docx')?.checked).toBe(true);
+  expect(container.textContent).toContain('已选 2 份资料');
+});

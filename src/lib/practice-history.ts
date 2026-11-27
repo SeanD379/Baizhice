@@ -5,7 +5,7 @@ import { sessionSchema, type PracticeSession } from './practice-session';
 import { publicMaterial, publicVersion } from './server';
 import { sourceLocation } from './document-labels';
 import type { Version } from './types';
-import { practiceContext } from './practice-store';
+import { examProtection } from './exam-protection';
 
 export type PracticeHistoryEntry={
   id:string;version:Version;createdAt:string;model:string|null;reviewed:boolean|null;
@@ -43,6 +43,12 @@ export async function practiceHistory(courseId:string):Promise<PracticeHistoryDa
   }
   for(const record of remaining.values()) {
     const version=versionMap.get(record.versionId);if(!version)continue;
+    const content=JSON.parse(record.content) as PracticeSession & {snapshotQuestions?:Question[]};
+    const session={id:record.id,updatedAt:record.updatedAt.toISOString(),state:sessionSchema.parse(content)};
+    if(content.snapshotQuestions){
+      entries.push({id:record.id,version,createdAt:session.updatedAt,model:null,reviewed:null,sourceHash:null,questions:content.snapshotQuestions,snapshot:'saved',session});
+      continue;
+    }
     // Legacy demo sessions have no question snapshot. Reconstruct only on an exact scope match.
     const historicalMaterials=materials.map(m=>({...publicMaterial(m),name:version.sections.flatMap(s=>s.refs).find(r=>r.materialId===m.id)?.name??m.name,status:'ready',excluded:false}));
     const candidates=practiceQuestions(historicalMaterials,version);
@@ -51,16 +57,12 @@ export async function practiceHistory(courseId:string):Promise<PracticeHistoryDa
       const subset=candidates.filter((_,i)=>mask&(1<<i));
       if(hashContent(JSON.stringify([version.id,'demo',subset]))===record.id){questions=subset;matched=true;break;}
     }
-    entries.push({id:record.id,version,createdAt:record.updatedAt.toISOString(),model:null,reviewed:null,sourceHash:null,questions,snapshot:matched?'reconstructed':'missing',session:{id:record.id,updatedAt:record.updatedAt.toISOString(),state:sessionSchema.parse(JSON.parse(record.content))}});
+    entries.push({id:record.id,version,createdAt:session.updatedAt,model:null,reviewed:null,sourceHash:null,questions,snapshot:matched?'reconstructed':'missing',session});
   }
-  if(versions[0]) {
-    const {data}=await practiceContext(courseId,versions[0].id);
-    if(data.questions.length&&data.session?.mode==='exam'&&!data.session.submitted&&!data.session.finished) {
-      for(const entry of entries.filter(e=>e.version.id===versions[0].id)) {
-        entry.withheld=true;entry.questions=[];entry.version={...entry.version,sections:[]};
-        if(entry.session)entry.session={...entry.session,state:{...entry.session.state,results:{},attempts:[]}};
-      }
-    }
+  const {withheldVersions}=examProtection([],sessions,versions);
+  for(const entry of entries.filter(e=>withheldVersions.includes(e.version.id))) {
+    entry.withheld=true;entry.questions=[];entry.version={...entry.version,sections:[]};
+    if(entry.session)entry.session={...entry.session,state:{...entry.session.state,results:{},attempts:[]}};
   }
   return {courseName:course.name,entries:entries.sort((a,b)=>(b.session?.updatedAt??b.createdAt).localeCompare(a.session?.updatedAt??a.createdAt))};
 }

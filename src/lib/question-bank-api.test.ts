@@ -163,6 +163,20 @@ it('generates only the remaining variant count and rejects excess model output',
   vi.mocked(requestStructuredOutput).mockResolvedValue({model:'test',output:{questions:[variant,variant]}});
   const generated=await generateOriginalVariants('c',bank.id,bank.questions[0].id,2);expect(generated.questions.filter(q=>q.origin==='variant')).toHaveLength(2);
 });
+it.each(['before', 'during'] as const)('protects the source when an exam starts %s variant generation', async phase => {
+  const [initial] = await listQuestionBanks('c');
+  const questionId = initial.questions[0].id;
+  const bank = await reviseBankQuestion('c', initial.id, initial.revision, questionId, { answer: 'A', explanation: '原题解析' });
+  const startExam = () => loadOriginalSession('c', 'paper', [questionId], 'exam');
+  if (phase === 'before') await startExam();
+  else vi.mocked(requestStructuredOutput).mockImplementationOnce(async () => {
+    await startExam();
+    return { model: 'test', output: { questions: [{ kind: 'single', prompt: '新的完整题干', options: [{ label: 'A', text: '甲' }, { label: 'B', text: '乙' }], answer: 'A', explanation: '变式解析', criteria: [] }] } };
+  });
+  await expect(generateOriginalVariants('c', bank.id, questionId, 1)).rejects.toThrow('未交卷');
+  expect(requestStructuredOutput).toHaveBeenCalledTimes(phase === 'before' ? 0 : 1);
+  expect((await listQuestionBanks('c'))[0].questions).toEqual(bank.questions);
+});
 it('rejects a choice variant for a fill question before adding it to the bank',async()=>{
   let bank=(await listQuestionBanks('c'))[0];
   const id=bank.questions[0].id;
@@ -201,7 +215,9 @@ it('honors a newly selected mode and archives the old answers in the same scope'
   const saved=await saveOriginalSession('c',loaded.scope,loaded.revision,{...loaded.session,answers:{[ids[0]]:'B'}});
   const resumed=await loadOriginalSession('c','knowledge',ids,'exam');expect(resumed.session).toEqual(saved.session);
   const next=await loadOriginalSession('c','knowledge',ids,'exam',true);
-  expect(next.scope).toBe(saved.scope);expect(next.session.mode).toBe('exam');expect(next.session.answers).toEqual({});expect(next.rounds[0].session).toEqual(saved.session);
+  expect(next.scope).toBe(saved.scope);expect(next.session.mode).toBe('exam');expect(next.session.answers).toEqual({});expect(next.rounds).toEqual([]);
+  const history=await originalPracticeHistory('c');
+  expect(history.entries.find(entry=>entry.session.roundId===saved.session.roundId)?.session).toEqual(saved.session);
   await expect(saveOriginalSession('c',saved.scope,saved.revision,saved.session)).rejects.toThrow();
 });
 it('distinguishes refresh resume from explicit new rounds and retains appended historical snapshots',async()=>{
@@ -222,9 +238,10 @@ it.each(['knowledge','paper'] as const)('switches unfinished %s mode without los
   const ids=(await listQuestionBanks('c'))[0].questions.map(q=>q.id),loaded=await loadOriginalSession('c',context,ids,'practice');
   const saved=await saveOriginalSession('c',loaded.scope,loaded.revision,{...loaded.session,index:1,answers:{[ids[0]]:'B'},results:{[ids[0]]:{answer:'B',correct:false,source:'self'}}});
   const exam=await switchOriginalMode('c',saved.scope,saved.revision,'exam');
-  expect(exam.session.answers).toEqual(saved.session.answers);expect(exam.session.index).toBe(1);expect(exam.session.mode).toBe('exam');expect(exam.session.results).toEqual({});expect(exam.rounds[0].session).toEqual(saved.session);
+  expect(exam.session.answers).toEqual(saved.session.answers);expect(exam.session.index).toBe(1);expect(exam.session.mode).toBe('exam');expect(exam.session.results).toEqual({});expect(exam.rounds).toEqual([]);
   await expect(switchOriginalMode('c',saved.scope,saved.revision,'practice')).rejects.toThrow();
   const practice=await switchOriginalMode('c',exam.scope,exam.revision,'practice');expect(practice.session.answers).toEqual(saved.session.answers);expect(practice.session.results).toEqual({});
+  expect(practice.rounds.find(round=>round.session.roundId===saved.session.roundId)?.session).toEqual(saved.session);
 });
 it('accepts memorize via the API, archives answers, and returns to a blank practice round',async()=>{
   const ids=(await listQuestionBanks('c'))[0].questions.map(q=>q.id),loaded=await loadOriginalSession('c','knowledge',ids,'practice');
@@ -249,9 +266,13 @@ it.each(['append','start','mode'] as const)('preserves legacy judgment chronolog
   await db.originalPracticeSession.update({where:{id:wrong.scope},data:{content:JSON.stringify(legacy),updatedAt:new Date('2000-01-01T00:00:00.000Z')}});
   const paper=await loadOriginalSession('c','paper',ids,'practice');
   await saveOriginalSession('c',paper.scope,paper.revision,{...paper.session,answers:{[ids[0]]:'A'},results:{[ids[0]]:{answer:'A',correct:true,source:'self'}}});
-  const archived=operation==='append'?await appendOriginalQuestions('c',wrong.scope,wrong.revision,[variants[0].id]):operation==='start'?await loadOriginalSession('c','knowledge',ids,'practice',true):await switchOriginalMode('c',wrong.scope,wrong.revision,'exam');
-  expect(archived.rounds[0].session.results[ids[0]].judgedAt).toBe('2000-01-01T00:00:00.000Z');
-  expect((await originalPracticeHistory('c')).mistakes).toEqual([]);
+  if(operation==='append')await appendOriginalQuestions('c',wrong.scope,wrong.revision,[variants[0].id]);
+  else if(operation==='start')await loadOriginalSession('c','knowledge',ids,'practice',true);
+  else await switchOriginalMode('c',wrong.scope,wrong.revision,'exam');
+  const history=await originalPracticeHistory('c');
+  const archive=history.entries.find(entry=>entry.id!==wrong.scope&&entry.session.roundId===wrong.session.roundId);
+  expect(archive?.session.results[ids[0]].judgedAt).toBe('2000-01-01T00:00:00.000Z');
+  expect(history.mistakes).toEqual([]);
 });
 it('appends owned variants to the same knowledge round and archives the old snapshot without resetting progress',async()=>{
   const {bank,variants}=await bankWithVariants(),loaded=await loadOriginalSession('c','knowledge',bank.questions.map(q=>q.id),'practice');

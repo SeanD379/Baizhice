@@ -13,13 +13,14 @@ import type { NotebookDocument } from './notebook';
 import { getPracticeCollection } from './practice-collection-store';
 
 type SavedOriginalSession = { questions: OriginalQuestion[]; session: OriginalSessionState; collectionId?: string };
-const collectionExamInProgress = (saved: SavedOriginalSession) => !!saved.collectionId && saved.session.mode === 'exam' && !saved.session.submitted;
+const examInProgress = (saved: Pick<SavedOriginalSession, 'session'>) => saved.session.mode === 'exam' && !saved.session.submitted;
+const collectionExamInProgress = (saved: SavedOriginalSession) => !!saved.collectionId && examInProgress(saved);
 
-function withholdCollectionSolutions(questions: OriginalQuestion[]): OriginalQuestion[] {
-  return questions.map(question => ({
+function withholdOriginalSolution(question: OriginalQuestion): OriginalQuestion {
+  return {
     ...question, answer: '', answerSource: 'none', explanation: '', criteria: [], warnings: [],
     explanationSource: undefined, aiAlternative: undefined, answerRefs: undefined, sources: [],
-  }));
+  };
 }
 
 const feedbackSchema = z.object({ strengths: z.array(z.string().max(1500)).max(10), omissions: z.array(z.string().max(1500)).max(10), suggestions: z.array(z.string().max(1500)).max(10), uncertainty: z.array(z.string().max(1500)).max(10) });
@@ -39,13 +40,16 @@ export async function resumeOriginalSession(courseId: string, scope: string, exp
 }
 async function publicSession(row: { id: string; revision: number; context: string; content: string }): Promise<OriginalSessionData> {
   const saved = JSON.parse(row.content) as SavedOriginalSession;
-  const hidden = collectionExamInProgress(saved);
-  const rounds = await db.originalPracticeRound.findMany({ where: { sessionId: row.id }, orderBy: { createdAt: 'desc' } });
+  const hidden = examInProgress(saved);
+  const rounds = hidden ? [] : await db.originalPracticeRound.findMany({ where: { sessionId: row.id }, orderBy: { createdAt: 'desc' } });
   return {
     scope: row.id, revision: row.revision, context: row.context as 'paper' | 'knowledge', ...saved,
     ...(hidden ? { solutionsWithheld: true } : {}),
-    questions: hidden ? withholdCollectionSolutions(saved.questions) : saved.questions,
-    rounds: hidden ? [] : rounds.map(round => ({ id: round.id, createdAt: round.createdAt.toISOString(), ...JSON.parse(round.content) })),
+    questions: hidden ? saved.questions.map(withholdOriginalSolution) : saved.questions,
+    rounds: rounds.map(round => {
+      const savedRound = JSON.parse(round.content) as SavedOriginalSession;
+      return { id: round.id, createdAt: round.createdAt.toISOString(), ...savedRound, questions: examInProgress(savedRound) ? savedRound.questions.map(withholdOriginalSolution) : savedRound.questions };
+    }),
   };
 }
 async function currentQuestions(courseId: string): Promise<OriginalQuestion[]> { return (await listQuestionBanks(courseId)).filter(bank => !bank.stale).flatMap(bank => bank.questions); }
@@ -225,6 +229,8 @@ export async function originalFeedback(courseId: string, scope: string, revision
 export async function originalPracticeHistory(courseId: string) {
   const sessions = await db.originalPracticeSession.findMany({ where: { courseId }, orderBy: { updatedAt: 'desc' } }), rounds = await db.originalPracticeRound.findMany({ where: { courseId }, orderBy: { createdAt: 'desc' } });
   const entries = [...sessions.map(row => ({ id: row.id, at: row.updatedAt.toISOString(), context: row.context, ...JSON.parse(row.content) })), ...rounds.map(row => ({ id: row.id, at: row.createdAt.toISOString(), context: sessions.find(session => session.id === row.sessionId)?.context ?? 'knowledge', ...JSON.parse(row.content) }))].sort((a, b) => b.at.localeCompare(a.at));
+  const { withheldMaterials } = await readExamProtection(courseId);
+  const protectedMaterials = new Set(withheldMaterials);
   const latest = new Map<string, { question: OriginalQuestion; answer: string; at: string; context: string; correct: boolean }>();
   for (const entry of entries) for (const question of entry.questions as OriginalQuestion[]) {
     if (entry.session.mode === 'memorize') continue;
@@ -234,5 +240,8 @@ export async function originalPracticeHistory(courseId: string) {
     if ((latest.get(question.id)?.at ?? '') >= judgedAt) continue;
     latest.set(question.id, { question, answer: result.answer, at: judgedAt, context: entry.context, correct: result.correct });
   }
-  return { entries: entries.map(entry => collectionExamInProgress(entry) ? { ...entry, questions: withholdCollectionSolutions(entry.questions) } : entry), mistakes: [...latest.values()].filter(item => !item.correct).sort((a, b) => b.at.localeCompare(a.at)).map(({ correct: _correct, ...item }) => item) };
+  return {
+    entries: entries.map(entry => ({ ...entry, questions: (entry.questions as OriginalQuestion[]).map(question => examInProgress(entry) || protectedMaterials.has(question.materialId) ? withholdOriginalSolution(question) : question) })),
+    mistakes: [...latest.values()].filter(item => !item.correct).sort((a, b) => b.at.localeCompare(a.at)).map(({ correct: _correct, ...item }) => ({ ...item, question: protectedMaterials.has(item.question.materialId) ? withholdOriginalSolution(item.question) : item.question })),
+  };
 }

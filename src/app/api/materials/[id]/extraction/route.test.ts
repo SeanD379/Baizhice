@@ -29,6 +29,11 @@ it('keeps a regular extraction local and advertises the optional cloud action', 
   expect(mocks.extract).toHaveBeenCalledWith(material, { continue: false, reuse: false });
 });
 
+it('only reuses existing extraction when requested', async () => {
+  expect((await post({ reuse: true })).ok).toBe(true);
+  expect(mocks.extract).toHaveBeenCalledWith(material, { continue: false, reuse: true });
+});
+
 it('requires consent and an enabled provider before running cloud extraction', async () => {
   expect((await post({ provider: 'oxr' })).status).toBe(400);
   mocks.available.mockReturnValue(false);

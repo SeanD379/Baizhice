@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ChevronRight, FileText, Play } from 'lucide-react';
+import { ChevronRight, FileText, Play, Search } from 'lucide-react';
 import type { PracticeCollection, PracticeCollectionConflict, PracticeCollectionSummary } from '@/lib/practice-collections';
 import type { PracticeLocation } from '@/lib/practice-hub';
 import { originalKindNames, type OriginalQuestion } from '@/lib/question-bank-types';
@@ -14,8 +14,9 @@ type CollectionProps = { courseId: string; destination: 'knowledge' | 'mistakes'
 const endpoint = '/api/practice-collections';
 const collectionUrl = (courseId: string, destination: CollectionProps['destination'], id?: string) => `${endpoint}?${new URLSearchParams({ courseId, destination, ...(id ? { id } : {}) })}`;
 
-export function PracticeCollectionShelf({ courseId, destination, onOpen, empty }: CollectionProps & { empty: ReactNode }) {
+export function PracticeCollectionShelf({ courseId, destination, onOpen, empty, sourceNames }: CollectionProps & { empty: ReactNode; sourceNames: Record<string, string> }) {
   const [collections, setCollections] = useState<PracticeCollectionSummary[] | null>(null);
+  const [query, setQuery] = useState(''), [source, setSource] = useState('');
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [conflicts, setConflicts] = useState<PracticeCollectionConflict[]>([]);
@@ -39,6 +40,10 @@ export function PracticeCollectionShelf({ courseId, destination, onOpen, empty }
   if (!collections) return <p className="hub-small-copy" role="status">正在读取整理题组…</p>;
   if (!collections.length) return empty;
 
+  const sourceLabels = new Map(collections.filter(item => sourceNames[item.sourceMaterialId]).map(item => [item.sourceMaterialId, sourceNames[item.sourceMaterialId]]));
+  const term = query.trim().normalize('NFKC').toLocaleLowerCase();
+  const filtered = !!term || !!source;
+  const visible = collections.filter(item => (!source || source === item.sourceMaterialId) && (!term || `${item.name} ${sourceLabels.get(item.sourceMaterialId) ?? ''}`.normalize('NFKC').toLocaleLowerCase().includes(term)));
   const selectedSource = collections.find(collection => collection.id === selected[0])?.sourceMaterialId;
   const mergeable = new Set<string>();
   const seen = new Set<string>();
@@ -85,7 +90,13 @@ export function PracticeCollectionShelf({ courseId, destination, onOpen, empty }
       {mergeable.size > 0 && !selecting && <Button size="sm" onClick={() => { setSavedName(''); setSelecting(true); }}>合并题组</Button>}
     </div>
     {selecting && <p className="hub-small-copy">选择至少两份来自同一源文件的题组。合并后生成新题组，原题组保留。</p>}
-    <div className="hub-file-list">{collections.map(collection => <div className="practice-collection-row" key={collection.id}>
+    {collections.length > 3 && <div className="hub-shelf-controls">
+      <label className="hub-search"><Search size={16} aria-hidden="true"/><input type="search" aria-label="搜索整理题组" placeholder="搜索题组或原资料" value={query} onChange={event => setQuery(event.target.value)}/></label>
+      {sourceLabels.size > 1 && <select aria-label="按原资料筛选题组" value={source} onChange={event => setSource(event.target.value)}><option value="">全部原资料</option>{[...sourceLabels].map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>}
+      {filtered && <Button variant="ghost" size="sm" onClick={() => { setQuery(''); setSource(''); }}>清除筛选</Button>}
+    </div>}
+    {filtered && <p role="status" className="hub-small-copy hub-shelf-count">{visible.length ? `显示 ${visible.length} / ${collections.length} 组${selecting ? `，已选 ${selected.length} 组` : ''}` : '没有符合条件的题组。'}</p>}
+    <div className="hub-file-list">{visible.map(collection => <div className="practice-collection-row" key={collection.id}>
       {selecting && <label><input type="checkbox" aria-label={`选择 ${collection.name}`} checked={selected.includes(collection.id)} disabled={busy || !mergeable.has(collection.sourceMaterialId) || !!selectedSource && selectedSource !== collection.sourceMaterialId} onChange={event => {
         setConflicts([]); setChoices({}); setMergeError('');
         setSelected(ids => event.target.checked ? [...ids, collection.id] : ids.filter(id => id !== collection.id));

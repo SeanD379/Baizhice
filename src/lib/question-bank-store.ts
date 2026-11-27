@@ -12,6 +12,7 @@ import { sourceLocation } from './document-labels';
 import type { Prisma } from '@prisma/client';
 import type { NotebookDocument } from './notebook';
 import { knowledgePracticeSourceMatches } from './knowledge-practice-source';
+import { readExamProtection } from './exam-protection';
 
 const answersSchema = z.object({ answers: z.array(z.object({ questionId: z.string(), answer: z.string().max(8000), explanation: z.string().max(8000), topics: z.array(z.string().min(1).max(80)).max(6), criteria: z.array(z.string().max(1000)).max(12), warnings: z.array(z.string().max(1000)).max(10) })).max(5) });
 const sourceHash = (extraction: Extraction, materialHash: string) => hashContent(JSON.stringify({ parserVersion: 3, materialHash, pages: extraction.pages.map(page => [page.page, page.text, page.blocks ?? [], page.numbering ?? null, page.source ?? null]), sourceCount: extraction.sourceCount, continuation: extraction.continuation }));
@@ -246,6 +247,12 @@ export async function generateOriginalVariants(courseId: string, bankId: string,
   if (!Number.isInteger(count) || count < 1 || count > 5) throw new Error('每次最多生成 5 道 AI 变式。');
   const bank = (await listQuestionBanks(courseId)).find(item => item.id === bankId && !item.stale), base = bank?.questions.find(question => question.id === questionId);
   if (!bank || !base || !base.answer.trim()) throw new Error('请先补齐并核对这道原题的参考解析，再生成变式。');
+  const materialId = bank.materialId;
+  async function assertExamClosed(client: Prisma.TransactionClient = db) {
+    const protection = await readExamProtection(courseId, client);
+    if (protection.withheldMaterials.includes(materialId)) throw new Error('这份资料有未交卷考试，请先交卷再生成同类题。');
+  }
+  await assertExamClosed();
   const supportedKinds = z.enum(['single', 'multiple', 'judge', 'fill', 'short', 'calculation']);
   const originalKind = supportedKinds.safeParse(base.kind);
   const schema = z.object({ questions: z.array(z.object({
@@ -272,7 +279,10 @@ export async function generateOriginalVariants(courseId: string, bankId: string,
   if (!current || current.revision !== bank.revision) throw new Error('生成期间题库发生变化，请重试。');
   const variants = output.questions.map(question => ({ ...base, ...question, id: `${base.id}:variant:${randomUUID()}`, origin: 'variant' as const, answerSource: 'ai' as const, aiAlternative:undefined, warnings: ['AI 自编变式，请核对题目及解析。'] }));
   variants.forEach(question => validateAnswer(question, question.answer));
-  return writeQuestionBank({ ...current, questions: [...current.questions, ...variants], progress: { ...current.progress, total: current.questions.length + variants.length } });
+  return db.$transaction(async tx => {
+    await assertExamClosed(tx);
+    return writeQuestionBank({ ...current, questions: [...current.questions, ...variants], progress: { ...current.progress, total: current.questions.length + variants.length } }, tx);
+  });
 }
 export async function splitOrMergeQuestion(courseId: string, bankId: string, revision: number, questionId: string, action: 'merge' | 'split', parts?: string[]): Promise<QuestionBankData> {
   const bank = (await listQuestionBanks(courseId)).find(item => item.id === bankId && !item.stale);

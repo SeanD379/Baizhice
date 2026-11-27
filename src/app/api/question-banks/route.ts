@@ -1,4 +1,5 @@
 import { withWorkspace } from '@/lib/workspace-scope';
+import { workspaceContext } from '@/lib/workspace-context';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requirePrivateAccess } from '@/lib/private-access';
@@ -20,20 +21,20 @@ const schema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('supplement'), courseId: course, bankId: id, answerMaterialId: id }),
   z.object({ action: z.literal('auto-import'), courseId: course, materialIds:z.array(id).min(1).max(100), read:z.boolean().optional() }),
   z.object({ action: z.literal('ensure-answer'), courseId:course,bankId:id,questionId:id,confirmed:z.literal(true),retry:z.boolean().optional() }),
-  z.object({ action: z.literal('generate-knowledge'), courseId: course, materialId: id, pageIds: z.array(id).min(1).max(12), count: z.number().int().min(1).max(5).default(5), confirmed: z.literal(true) }),
+  z.object({ action: z.literal('generate-knowledge'), courseId: course, materialId: id, pageIds: z.array(id).min(1).max(12), count: z.number().int().min(1).max(5).default(5), preferences: z.object({ kind: z.enum(['choice', 'fill', 'short']).optional(), difficulty: z.enum(['foundation', 'application', 'reasoning']).optional(), focus: z.string().trim().max(160).optional() }).optional(), confirmed: z.literal(true) }),
   z.object({ action: z.literal('review-knowledge'), courseId: course, bankId: id, revision: z.number().int().positive(), questionIds: z.array(id).min(1).max(5) }),
 ]);
 const changes = z.object({ prompt: z.string().min(1).max(8000).optional(), context: z.string().max(40000).optional(), kind: z.enum(['single', 'multiple', 'judge', 'fill', 'term', 'short', 'calculation', 'essay', 'unknown']).optional(), options: z.array(z.object({ label: z.string().regex(/^[A-H]$/), text: z.string().max(4000) })).max(8).optional(), topics: z.array(z.string().min(1).max(80)).max(6).optional(), answer: z.string().max(8000).optional(), explanation: z.string().max(8000).optional(), criteria: z.array(z.string().max(1000)).max(12).optional() });
 async function handleGET(request: Request) {
   const denied = await requirePrivateAccess(request); if (denied) return denied;
-  try { checkOrigin(request); const courseId = course.parse(new URL(request.url).searchParams.get('courseId')); return NextResponse.json({ banks: await listQuestionBanks(courseId),imports:await questionImportReports(courseId), ...deepSeekConfig() },{headers:{'Cache-Control':'no-store'}}); }
+  try { checkOrigin(request); const courseId = course.parse(new URL(request.url).searchParams.get('courseId')); return NextResponse.json({ banks: await listQuestionBanks(courseId),imports:await questionImportReports(courseId), ...deepSeekConfig(), guest: workspaceContext.getStore()?.kind === 'guest' },{headers:{'Cache-Control':'no-store'}}); }
   catch (error) { return errorResponse(error); }
 }
 async function handlePOST(request: Request) {
   const denied = await requirePrivateAccess(request); if (denied) return denied;
   try {
     checkOrigin(request); const input = schema.parse(await request.json());
-    if (input.action === 'generate-knowledge') return NextResponse.json(await generateKnowledgePractice(input.courseId, input.materialId, input.pageIds, input.count));
+    if (input.action === 'generate-knowledge') return NextResponse.json(await generateKnowledgePractice(input.courseId, input.materialId, input.pageIds, input.count, input.preferences));
     if (input.action === 'review-knowledge') return NextResponse.json({ bank: await reviewKnowledgePractice(input.courseId, input.bankId, input.revision, input.questionIds) });
     if(input.action==='auto-import'){const materials=await db.material.findMany({where:{courseId:input.courseId,id:{in:input.materialIds},excluded:false,status:{not:'review'},conflictResolution:null}});if(materials.length!==new Set(input.materialIds).size)throw new Error('所选资料不可用于导入。');for(const material of materials)queueMaterialImport(material.id,input.read);return NextResponse.json({status:'processing',imports:await questionImportReports(input.courseId)},{status:202});}
     if(input.action==='ensure-answer')return NextResponse.json({bank:await ensureOriginalAnswer(input.courseId,input.bankId,input.questionId,input.retry),...deepSeekConfig()},{status:202});

@@ -1,0 +1,104 @@
+.filters {
+  margin-block: 12px;
+  color: var(--hub-ink, currentColor);
+}
+
+.fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.fields .search,
+.fields select {
+  min-width: 0;
+  min-height: 40px;
+  border: 1px solid var(--hub-line);
+  border-radius: 8px;
+  background: var(--theme-surface, transparent);
+  color: inherit;
+}
+
+.fields .search {
+  display: flex;
+  flex: 1 0 190px;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 10px;
+}
+
+.search svg {
+  flex: none;
+  color: var(--hub-accent);
+}
+
+.search input {
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.fields select {
+  max-width: 100%;
+  padding-inline: 8px;
+}
+
+.fields button {
+  min-height: 40px;
+  padding: 0 6px;
+  border: 0;
+  background: transparent;
+  color: var(--hub-accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.fields .search:focus-within,
+.fields :is(select, button):focus-visible {
+  outline: 2px solid var(--hub-accent);
+  outline-offset: 2px;
+}
+
+.search input:focus-visible {
+  outline: none;
+}
+
+.filters p {
+  margin: 6px 0 0;
+  color: var(--hub-muted, inherit);
+  font-size: 12px;
+}
+
+.quantity {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.quantity select {
+  min-height: 44px;
+  min-width: 72px;
+  padding-inline: 8px;
+  border: 1px solid var(--hub-line);
+  border-radius: 8px;
+  color: var(--hub-ink);
+  background: transparent;
+}
+
+.quantity select:focus-visible {
+  outline: 2px solid var(--hub-accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 720px) {
+  .fields .search {
+    flex: 1 0 100%;
+  }
+}

@@ -1,8 +1,14 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { generateWithDeepSeek, requestChatResponse } from './deepseek';
+import { deepSeekConfig, generateWithDeepSeek, requestChatResponse } from './deepseek';
 import { parseOriginalQuestions } from './question-bank';
+import { workspaceContext, type WorkspaceContext } from './workspace-context';
 
 afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
+it('reports generation as unavailable in a guest workspace even when the server has a model key',()=>{
+  vi.stubEnv('DEEPSEEK_API_KEY','unit-test-key');
+  expect(workspaceContext.run({kind:'guest'} as WorkspaceContext,()=>deepSeekConfig().configured)).toBe(false);
+  expect(deepSeekConfig().configured).toBe(true);
+});
 it('explains unreadable generation results without naming the model or claiming a new version',async()=>{
   vi.stubEnv('DEEPSEEK_API_KEY','unit-test-key');
   vi.stubGlobal('fetch',vi.fn().mockResolvedValue(Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:'not-json'}]}]})));

@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, rename: vi.fn(fs.rename) };
+});
 vi.mock('./db',async()=>{
   const fs=await import('node:fs/promises'),path=await import('node:path');await fs.mkdir('tmp',{recursive:true});const dataDir=await fs.mkdtemp(path.resolve('tmp/auto-import-'));
   return {dataDir,getDataDir:()=>dataDir,db:{material:{findUnique:vi.fn(),findMany:vi.fn()}}};
@@ -39,4 +43,11 @@ it('does not import a material whose course is still unconfirmed',async()=>{
 it('restores an interrupted report and stops using it when the source version changes',async()=>{
   await writeFile(path.join(dataDir,'question-imports/m.json'),JSON.stringify({materialId:'m',sourceHash:'same-version',state:'running',total:0}));expect((await questionImportReports('c'))[0]).toMatchObject({state:'failed',error:expect.stringContaining('中断')});
   vi.mocked(db.material.findMany).mockResolvedValue([{...material,hash:'changed-version'}] as never);expect(await questionImportReports('c')).toEqual([]);
+});
+
+it('persists the import status after a transient file lock', async () => {
+  vi.mocked(rename).mockRejectedValueOnce(Object.assign(new Error('File temporarily in use'), { code: 'EPERM' }));
+  queueMaterialImport('m', true);
+  expect(await finished()).toMatchObject({ state: 'ready', total: 3 });
+  expect(prepareQuestionBanks).toHaveBeenCalledTimes(1);
 });

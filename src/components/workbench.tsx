@@ -25,6 +25,7 @@ import { LibraryExplorer } from './library-explorer';
 import { LooseLeafNotebook } from './loose-leaf-notebook';
 import { PracticeHub, PracticeHubProvider, practiceTitles } from './practice-hub';
 import { PracticeActivityPage } from './practice-activity';
+import { usePracticeSources } from './practice-source-filters';
 import { PracticeStudyProvider } from './practice-study-context';
 import { parsePracticeLocation, practiceLocation, type PracticeLocation, type PracticeBackAction } from '@/lib/practice-hub';
 import { NotebookProvider, type NotebookDestination } from './notebook-context';
@@ -32,7 +33,7 @@ import { useNotebookStore } from './use-notebook';
 import { contentOriginLabel, markdownDocument, referenceOriginLabel, richMarkdown } from '@/lib/notebook';
 import { chineseDemoCourseId, chineseExamInfo, generateSections, mathSampleKeys, sampleInfo, topicsForCourse } from '@/lib/content';
 import { examReadingGuide } from '@/lib/exam-reading';
-import type { ConversationSummary, Course, Material, Reference, Section, Version, Workspace } from '@/lib/types';
+import type { ConversationSummary, Course, Folder, Material, Reference, Section, Version, Workspace } from '@/lib/types';
 
 const PdfPreview = dynamic(() => import('./pdf-preview'), { ssr: false, loading: () => <div className="preview-loading"><LoaderCircle className="spin" size={20} />正在载入预览</div> });
 type View = 'home' | 'analytics' | 'library' | 'outline' | 'practice' | 'exam' | 'versions';
@@ -99,20 +100,22 @@ function CourseCover({ title, seed }: { title: string; seed: string }) {
   }, [seed, title]);
   return <canvas ref={canvasRef} className="course-book-cover" width={180} height={242} role="img" aria-label={`${title}封面`}/>;
 }
-function ReviewSourcePicker({ materials, selectedIds, onSelect, onContinue, onLibrary, onExam }: { materials: Material[]; selectedIds: string[]; onSelect: (ids: string[]) => void; onContinue: () => void; onLibrary: () => void; onExam: () => void }) {
+function ReviewSourcePicker({ materials, folders, selectedIds, onSelect, onContinue, onLibrary, onExam }: { materials: Material[]; folders?: Folder[]; selectedIds: string[]; onSelect: (ids: string[]) => void; onContinue: () => void; onLibrary: () => void; onExam: () => void }) {
   const notes = materials.filter(material => material.chapter !== '历年套卷' && !material.fixture);
+  const { visible, controls, pathFor } = usePracticeSources(notes, folders);
   const usable = (material: Material) => !material.excluded && !material.conflictResolution && (material.status === 'extracted' || material.status === 'ready');
   const selected = notes.filter(material => usable(material) && selectedIds.includes(material.id));
   const examCount = materials.filter(material => material.chapter === '历年套卷').length;
   return <section className="review-source-picker" aria-label="选择资料进行练习">
     <div className="hub-source-files">
       <div className="review-source-heading"><div><h3>选择我的资料</h3><p>先选资料整理知识点，核对内容与出处后再生成练习题。</p></div><Button variant="ghost" size="sm" onClick={onLibrary}>查看我的资料<ArrowRight size={14}/></Button></div>
-      {notes.length ? <div className="review-source-list">{notes.map(material => {
+      {controls}
+      {notes.length ? !!visible.length && <div className="review-source-list">{visible.map(material => {
         const available = usable(material);
         const state = available ? '可核对' : material.excluded ? '已排除' : material.extracting ? '正在提取' : material.status === 'stored' ? '待提取文字' : '暂不可用';
         return <label key={material.id} className={available ? '' : 'is-unavailable'}>
           <input type="checkbox" aria-label={material.name} checked={available && selectedIds.includes(material.id)} disabled={!available} onChange={event => onSelect(event.target.checked ? [...selectedIds, material.id] : selectedIds.filter(id => id !== material.id))}/>
-          <span className="hub-source-icon"><FileText size={18} aria-hidden="true"/></span><span className="hub-source-file-name"><strong>{material.name}</strong><small>{documentLabel(material.mime)} · {sizeLabel(material.size)}</small></span>
+          <span className="hub-source-icon"><FileText size={18} aria-hidden="true"/></span><span className="hub-source-file-name"><strong>{material.name}</strong><small>{pathFor(material)} · {documentLabel(material.mime)} · {sizeLabel(material.size)}</small></span>
           <span className="hub-source-file-status" data-available={available}>{state}</span>
         </label>;
       })}</div> : <p className="review-source-empty">上传资料并提取文字后，就能在这里选择。</p>}
@@ -526,7 +529,7 @@ export default function Workbench({ accountEmail = null }: { accountEmail?: stri
             </button>)}</nav>
           </> : <>
             <nav className={`practice-subpage-nav hub-${practiceSection}`} aria-label="练习中心返回路径"><Button variant="ghost" className="practice-back-button" onClick={() => practiceBackAction ? practiceBackAction.onClick() : practiceRoute.fromFile && practiceRoute.collectionId ? void openPracticeLocation({ section: practiceSection, activity: 'file', collectionId: practiceRoute.collectionId }) : practiceLibraryOrigin.current ? void returnToPracticeMaterial() : practiceRoute.fromFile && (practiceRoute.materialId || practiceRoute.pageId) ? void openPracticeLocation({ section: practiceSection, activity: 'file', materialId: practiceRoute.materialId, pageId: practiceRoute.pageId }) : choosePracticeSection(practiceRoute.activity ? practiceSection : 'overview')}><ArrowLeft size={16}/>{practiceBackAction?.label??(practiceRoute.fromFile && practiceRoute.collectionId ? '返回题组' : practiceLibraryOrigin.current ? '返回资料' : '返回'+(practiceRoute.fromFile ? practiceSection === 'mistakes' ? '资料错题' : '资料内容' : practiceRoute.activity ? practiceTitles[practiceSection] : '练习中心'))}</Button></nav>
-            {practiceRoute.activity ? <div className={`practice-activity hub-${practiceSection}`}><PracticeActivityPage canPublishAssignments={!!accountEmail} key={`${courseId}:${JSON.stringify(practiceRoute)}`} courseId={courseId} section={practiceSection} location={practiceRoute} materials={materials} version={latest} onOpen={openPracticeLocation} onUpload={()=>openUpload('files')} onMaterial={material=>setPanel({material})} onSource={openReference} onReload={reload} registerLeave={registerPracticeLeave} registerBackAction={registerPracticeBackAction} notebook={renderNotebook(practiceRoute.pageId)} knowledgeSources={<ReviewSourcePicker materials={materials} selectedIds={reviewSourceIds} onSelect={setReviewSourceIds} onContinue={()=>openSelectedSources(true)} onLibrary={()=>navigate('library')} onExam={()=>choosePracticeSection('papers')}/>}/></div> : <PracticeHub courseId={courseId} section={practiceSection} onOpen={route=>void openPracticeLocation(route)}/>}
+            {practiceRoute.activity ? <div className={`practice-activity hub-${practiceSection}`}><PracticeActivityPage canPublishAssignments={!!accountEmail} key={`${courseId}:${JSON.stringify(practiceRoute)}`} courseId={courseId} section={practiceSection} location={practiceRoute} materials={materials} folders={workspace.folders} version={latest} onOpen={openPracticeLocation} onUpload={()=>openUpload('files')} onMaterial={material=>setPanel({material})} onSource={openReference} onReload={reload} registerLeave={registerPracticeLeave} registerBackAction={registerPracticeBackAction} notebook={renderNotebook(practiceRoute.pageId)} knowledgeSources={<ReviewSourcePicker materials={materials} folders={workspace.folders} selectedIds={reviewSourceIds} onSelect={setReviewSourceIds} onContinue={()=>openSelectedSources(true)} onLibrary={()=>navigate('library')} onExam={()=>choosePracticeSection('papers')}/>}/></div> : <PracticeHub courseId={courseId} section={practiceSection} onOpen={route=>void openPracticeLocation(route)}/>}
           </>}
         </div></PracticeStudyProvider>}
         {view === 'library' && <>

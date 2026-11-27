@@ -14,7 +14,7 @@ export type StudyQuestion = {
 };
 export type HubMaterial = { id: string; name: string; mime?: string; chapter: string; status: string; available: boolean; questions: number; year: string; answered: number; finished: boolean; stale: boolean; sourceHash?: string; paper?:boolean };
 export type HubKnowledge = { id: string; title: string; chapter: string; needsReview: boolean; materialIds?: string[] };
-export type HubRecord = { id: string; engine: QuestionRef['engine']; title: string; at: string; section: 'knowledge' | 'papers'; total: number; answered: number; finished: boolean; materialId?: string; versionId?: string; setId?: string; taskId?: string };
+export type HubRecord = { id: string; engine: QuestionRef['engine']; title: string; at: string; section: 'knowledge' | 'papers'; total: number; answered: number; finished: boolean; materialId?: string; versionId?: string; setId?: string; taskId?: string; reviewArea?: 'mistakes'; resumable?: boolean };
 export type DailyGroup = { id: string; engine: QuestionRef['engine']; refs: QuestionRef[]; title: string; context: 'knowledge' | 'paper'; materialId?: string; versionId?: string; scope?: string; roundId?: string; finished?: boolean; sourceHash?: string };
 export type DailyTask = { id: string; courseId: string; section: PracticeArea; day: string; groups: DailyGroup[]; createdAt: string };
 export type PracticeHubSummary = { courseId: string; courseName: string; section: PracticeArea; day: string; configured: boolean; materials: HubMaterial[]; knowledge: HubKnowledge[]; catalog: StudyQuestion[]; records: HubRecord[]; daily: DailyTask | null; dailyCount: number; recommendation: string | null; withheldMaterials?: string[]; withheldVersions?: string[] };
@@ -42,6 +42,9 @@ export function practiceLocation(courseId: string, location: PracticeLocation): 
   if (location.variant) params.set('variant', '1');
   if (location.fromFile) params.set('from', 'file');
   return withBasePath('/?' + params.toString());
+}
+export function practiceRecordsForArea(records: HubRecord[], section: PracticeArea) {
+  return records.filter(record => section === 'mistakes' ? record.reviewArea === section : record.section === section);
 }
 export const questionRefKey = (ref: QuestionRef): string => JSON.stringify([ref.engine, ref.questionId, ref.materialId || '', ref.versionId || '', ref.setId || '']);
 export function mistakeFiles(catalog: StudyQuestion[], materials: HubMaterial[]) {
